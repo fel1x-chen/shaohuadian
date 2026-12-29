@@ -1,4 +1,4 @@
-import {preview,rollback,ownTransfer} from './match.mjs'
+import {preview,rollback,ownTransfer,matchReceipts} from './match.mjs'
 import {iso,shift,range,credits,cents,types,ledger,summary,accountsFor,spending,needsReview,rateFor} from './ledger.mjs'
 const $=s=>document.querySelector(s),app=$('#app'),modal=$('#modal')
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -35,7 +35,7 @@ let fx={quotes:{}}
 let filter={q:'',kind:'',category:'',account:'',limit:50}
 const uid=()=>crypto.randomUUID()
 const unique=xs=>[...new Set(xs.filter(Boolean))]
-const sortByDate=(a,b)=>(b.date+(b.time||'')).localeCompare(a.date+(a.time||''))
+const sortByDate=(a,b)=>((b.bookDate||b.date)+(b.time||'')).localeCompare((a.bookDate||a.date)+(a.time||''))
 const pendingReview=()=>data.transactions.filter(needsReview)
 const accountNames=()=>unique([...accounts.map(a=>a.name),...credits,'微信余额','支付宝余额','现金','中国银行','建设银行','DBS','中行新加坡'])
 const cats=()=>unique(['餐饮','购物','交通','居住','娱乐','医疗','教育','通讯','工资','费用','其他',...data.transactions.map(t=>t.category)])
@@ -144,8 +144,11 @@ function home(){
 }
 function groups(s){
   const colors=['#337960','#d89952','#769ad0','#ad8bc8','#9fb85b','#73ada4']
-  return Object.entries(s.groups).sort((a,b)=>b[1]-a[1]).map(([c,n],i)=>{
-    const pct=n/s.cost*100,color=colors[i%colors.length]
+  const rows=Object.entries(s.groups).filter(([,n])=>n).sort((a,b)=>b[1]-a[1])
+  const gross=rows.reduce((sum,[,n])=>sum+Math.max(0,n),0)
+  return rows.map(([c,n],i)=>{
+    if(n<0)return `<div class="legend between offset">${btn('category',esc(c),'minor','',c)}<b>${money(n)}</b></div>`
+    const pct=n/gross*100,color=colors[i%colors.length]
     return `<div class="legend"><div class="between"><span class="row grow"><i style="background:${color}"></i>${btn('category',esc(c),'minor','',''+c)}<small>${Math.round(pct)}%</small></span><b>${money(n)}</b></div>${track(pct,color)}</div>`
   }).join('')||empty('有消费后显示分类占比','bag')
 }
@@ -156,26 +159,31 @@ function chart(s){
     const k=group?d.slice(0,7):d
     points.set(k,(points.get(k)||0)+(s.daily[d]||0))
   }
-  const max=Math.max(1,...points.values()),interval=Math.ceil(points.size/7)
-  return `<section class="panel">${head(group?'每月开销':'每日开销',`<small>峰值 ${money(max===1&&!s.cost?0:max)}</small>`)}<div class="chart">${[...points].map(([date,n],i)=>`<div class="bar" title="${date} · ${money(n)}"><div style="height:${n/max*82}%;opacity:${n?1:0.16}"></div><small>${i%interval===0?group?Number(date.slice(-2))+'月':date.slice(-2):''}</small></div>`).join('')}</div></section>`
+  const max=Math.max(0,...points.values()),min=Math.min(0,...points.values())
+  const span=max-min||1,interval=Math.ceil(points.size/7)
+  const caption=min<0?'最低 '+money(min):'峰值 '+money(max)
+  return `<section class="panel">${head(group?'每月开销':'每日开销',`<small>${caption}</small>`)}
+    <div class="chart${min<0?' signed':''}" style="--zero:${-min/span*100}%">${[...points].map(([date,n],i)=>`
+      <div class="bar" title="${date} · ${money(n)}"><div><i class="${n<0?'offset':''}" style="height:${Math.abs(n)/span*100}%;opacity:${n?1:0.16}"></i></div>
+      <small>${i%interval===0?group?Number(date.slice(-2))+'月':date.slice(-2):''}</small></div>`).join('')}</div></section>`
 }
 
 
 const labelMap={'餐饮':['meal','alt'],'购物':['bag','purple'],'工资':['coins',''],'交通':['travel','blue'],'居住':['home2','alt'],'教育':['book','blue']}
 const transferLabels={in:'本人互转 · 转入',out:'本人互转 · 转出'}
-const typeLabel=t=>transferLabels[t.transferDirection]||types[t.kind]
+const typeLabel=t=>t.cost<0?'按到账日抵减':t.targetId?types[t.kind]+' · 已关联':transferLabels[t.transferDirection]||types[t.kind]
 function reviewReason(t){
   const receipt=kind=>kind==='collection'||kind==='refund'
   return receipt(t.kind)&&!receipt(data.entries.get(t.candidateId)?.kind)?types[t.kind]+'待关联':'疑似重复'
 }
 function item(t,showCash=false){
   const cashView=showCash&&(t.inflow||t.outflow), gross=t.amount
-  const amount=cashView?t.inflow||t.outflow:spending(t)?t.cost:gross
+  const amount=cashView?t.inflow||t.outflow:spending(t)||t.cost<0?t.cost:gross
   const positive=cashView?t.inflow:t.income
   const prefix=positive?'+':cashView||spending(t)&&amount?'−':''
   const note=t.mirrorId?'已合并':needsReview(t)?reviewReason(t):t.kind==='pending'?'预计待扣':t.kind==='payable'?'待付':t.due?'待收 '+money(t.due,t.currency):t.share!=null?'AA 已结清':t.returned?'已退 '+money(t.returned,t.currency):t.kind!=='expense'?typeLabel(t):''
   return `<button class="item" data-act="edit" data-val="${esc(t.id)}">${badge(...(Object.hasOwn(labelMap,t.category)?labelMap[t.category]:[t.kind==='expense'?'bag':'arrow','']))}
-  <span class="grow"><b class="clip">${esc(t.name)}</b><small class="clip">${esc((cashView?t.cashDate:t.date)?.slice(5))} · ${esc(t.category)} · ${esc(t.account||t.source)}</small></span>
+  <span class="grow"><b class="clip">${esc(t.name)}</b><small class="clip">${esc((cashView?t.cashDate:flow==='raw'?t.date:t.bookDate||t.date)?.slice(5))} · ${esc(t.category)} · ${esc(t.account||t.source)}</small></span>
   <span class="right"><span class="money ${positive?'positive':''}">${prefix}${money(amount,t.currency)}</span>${note?`<small class="${needsReview(t)?'danger':''}">${note}</small>`:''}</span></button>`
 }
 function options(items,val){
@@ -273,7 +281,7 @@ function showPlan(){
     <details><summary>预览 ${f.rows.length} 笔</summary>${f.rows.slice(0,12).map(t=>`<p>${esc(t.date)} · ${esc(t.name)} · ${esc(transferLabels[ownTransfer(t,book.settings.ownerName)]||typeLabel(t))} · ${money(t.amount,t.currency)} · ${esc(t.account)}</p>`).join('')}${f.rows.length>12?'<small>仅预览前 12 笔</small>':''}</details>`:''}
     </details>    ${f.errors.length?`<div class="errors">${f.errors.slice(0,6).map(esc).join('<br>')}${f.errors.length>6?' …':''}</div>`:''}
     ${f.locked?`<div class="row"><input id="zip${i}" name="zipPassword" aria-label="账单解压码" type="password" autocomplete="off" placeholder="输入文件解压码">${btn('unlock','解压','secondary','',i)}</div><small>只用于打开本次文件，解压码不写入账本。</small>`:''}</div>`).join('')}${hints('acctlist',accountNames())}
-    <div><b>新增 ${plan.added} · 重复 ${plan.skipped} · 更新 ${plan.updated}</b><p class="muted">已关联 ${plan.matched} 笔 · 待确认 ${plan.review} 笔${plan.transfers?' · 本人互转 '+plan.transfers+' 笔':''}</p></div>
+    <div><b>新增 ${plan.added} · 重复 ${plan.skipped} · 更新 ${plan.updated}</b><p class="muted">已关联 ${plan.matched} 笔${plan.offsets?' · 按到账日抵减 '+plan.offsets+' 笔':''} · 待确认 ${plan.review} 笔${plan.transfers?' · 本人互转 '+plan.transfers+' 笔':''}</p></div>
     ${errors?`<div class="notice warn">有 ${errors} 项解析提示或错误，未识别内容不会入账，请核对原文件。</div>`:''}
     <div class="actions">${btn('discard','取消','secondary')}${plan.batchId?btn('commit',errors?'仅导入已识别记录':'确认导入','primary','tick'):'<small>没有可新增或更新的记录</small>'}</div></div>`
 }
@@ -308,6 +316,7 @@ function settings(){
   ${btn('csv','导出全部明细 CSV','secondary','down')}${demo?'':btn('backup','加密备份','primary','shield')+btn('restore','从备份恢复','secondary','upload')}
   <small>CSV 适合查看，恢复账本请使用加密备份。请自行保管备份密码。</small></section></div>
   <section class="panel stack tight">${head('统计说明')}<p>实际开销按消费日统计，扣除已确认的退款和其他人承担的部分。还款本金、本人转账及 AA 回款不计收入或开销。</p>
+  <p>退款和 AA 回款自动匹配原消费。没有原单时按到账日抵减开销，之后关联会撤销这笔抵减。已关闭的订单不重复冲减。</p>
   <p>消费分类优先使用你手动设置的分类。导入时合并账单里的同义分类，缺少分类时按商户和商品描述识别，无法判断的保留在「其他」。</p>
   <p>资金流水只汇总已知现金、银行卡存款和钱包的实际进出。仅有原订单退款状态时，不会猜测退款到账日期。</p>
   <p>本人互转按账户分别记录转入和转出。只导入一方账单时，流水只显示这一方。</p>
@@ -338,10 +347,12 @@ function edit(id='',kind='expense',parent=null){
   const old=data.transactions.find(t=>t.id===id)
   const t=old||{name:parent?(kind==='refund'?'退款 · ':'AA · ')+parent.name:'',date:today(),currency:parent?.currency||book.settings.unit,account:kind==='refund'?parent.account:kind==='collection'?'微信余额':'',kind,category:parent?.category||'',targetId:parent?.id}
   const e=data.entries.get(id)
+  const category=t.cost<0?book.transactions.find(r=>r.id===id).category:t.category
   const children=book.transactions.filter(r=>id&&(r.targetId===id||r.mirrorId===id))
   const info=old?`<div class="faint"><div class="row wrap"><b>${esc(t.source)}</b><small>${esc(t.date)} ${esc(t.time)}</small>
     ${e&&spending(e)?`<span class="tag">开销 ${money(e.cost,e.currency)} · 待收 ${money(e.due,e.currency)}</span>`:''}</div>
-    ${e?conversion(e,e.date,e.cost||e.income,e.cost?'开销':'收入'):''}
+    ${t.matchReason?`<small>自动关联依据 · ${esc(t.matchReason)}</small>`:''}
+    ${e?conversion(e,e.bookDate,Math.abs(e.cost)||e.income,e.cost<0?'抵减':e.cost?'开销':'收入'):''}
     ${e&&(e.cashDate!==e.date||!(e.cost||e.income))?conversion(e,e.cashDate,e.inflow||e.outflow,e.inflow?'流入':'流出'):''}
     ${t.ref?`<small class="clip">单号 ${esc(t.ref)}</small>`:''}
     ${e?.returned?`<small>累计退款 ${money(e.returned,e.currency)}</small>`:''}
@@ -355,7 +366,7 @@ function edit(id='',kind='expense',parent=null){
     <div class="split">${amountField('amount','原始金额',t.amount,'required max="999999999999"')}${select('currency','币种',currencyOptions(),t.currency)}
     ${select('kind','类型',types,t.kind)}${field('date','发生日期',t.date,'required','date')}</div>
     <div id="direction">${select('transferDirection','当前账户的流水方向',{'':'请选择',in:'转入',out:'转出'},t.transferDirection||(old&&t.kind==='income'?'in':old&&t.kind==='expense'?'out':''),'required')}</div>
-    <div class="split">${field('account','账户或支付方式',t.account,'list="accounts" placeholder="选择或填写"')}${field('category','分类',t.category,'list="cats" placeholder="其他"')}</div>
+    <div class="split">${field('account','账户或支付方式',t.account,'list="accounts" placeholder="选择或填写"')}${field('category','分类',category,'list="cats" placeholder="其他"')}</div>
     ${hints('accounts',accountNames())}${hints('cats',cats())}
     <div id="funding">${field('funding','还款扣款账户（可选）',e?.funding,'list="accounts" placeholder="例如 建设银行"')}</div>
     <div id="link"></div>
@@ -374,12 +385,13 @@ function edit(id='',kind='expense',parent=null){
     $('#funding').hidden=kind!=='repayment'
     $('#direction').hidden=form.elements.transferDirection.disabled=kind!=='transfer'
     const target=t.targetId||t.candidateId||t.mirrorId
-    const rows=[...data.entries.values()].filter(p=>p.id!==id&&p.currency===form.elements.currency.value&&(receipt?spending(p):p.amount===cents(form.elements.amount.value))).sort(sortByDate)
+    const rows=data.transactions.filter(p=>!p.mirrorId&&p.id!==id&&p.currency===form.elements.currency.value&&
+      (receipt?spending(p)||(p.kind==='ignore'&&p.id===t.targetId):p.kind!=='ignore'&&p.amount===cents(form.elements.amount.value))).sort(sortByDate)
     const describe=p=>p.date+' · '+p.name.slice(0,22)+' · '+money(p.amount,p.currency)+' · '+p.source
     const opts=rows.map(p=>`<option value="${esc(p.id)}" ${p.id===(receipt?t.targetId:t.mirrorId)?'selected':''}>${esc(describe(p))}</option>`).join('')
     const candidate=rows.find(p=>p.id===target)
     $('#link').innerHTML=(candidate&&t.candidateId?`<div class="notice warn">可能关联 ${esc(describe(candidate))} ${btn('suggest','采用','minor','tick',candidate.id)}</div>`:'')+
-    (receipt?`<label>对应哪笔消费<select name="targetId"><option value="">暂不关联</option>${opts}</select></label>`:id&&rows.length?`<details ${target?'open':''}><summary>与另一条记录合并</summary><label>本条仅作凭证，保留下列交易<select name="mirrorId"><option value="">独立记账</option>${opts}</select></label></details>`:'')
+    (receipt?`<label>对应哪笔消费<select name="targetId"><option value="">无原单，按到账日抵减开销</option>${opts}</select></label>`:id&&rows.length?`<details ${target?'open':''}><summary>与另一条记录合并</summary><label>本条仅作凭证，保留下列交易<select name="mirrorId"><option value="">独立记账</option>${opts}</select></label></details>`:'')
   }
   form.elements.kind.onchange=relations;form.elements.currency.onchange=relations;form.elements.amount.onchange=relations
   form.elements.persons.oninput=()=>{
@@ -395,7 +407,7 @@ function submitEntry(f){
   const amount=cents(f.amount),s=['expense','payable'].includes(f.kind)&&f.share!==''?cents(f.share):null
   if(!f.name.trim()||amount<=0)throw Error('填写名称和大于零的金额')
   const children=next.transactions.filter(r=>r.targetId===t.id)
-  if(children.length&&(!spending(f)||children.some(r=>r.currency!==f.currency)))throw Error('请先解除相关的退款或 AA 记录')
+  if(children.length&&((!spending(f)&&!(t.kind==='ignore'&&f.kind==='ignore'))||children.some(r=>r.currency!==f.currency)))throw Error('请先解除相关的退款或 AA 记录')
   const refunded=Math.max(t.refunded||0,children.filter(r=>r.kind==='refund'&&!r.mirrorId).reduce((sum,r)=>sum+r.amount,0))
   if(amount<refunded)throw Error('原始金额小于已退款金额，请先核对退款')
   if(s!=null&&s>amount-refunded)throw Error('本人份额不能超过扣除退款后的消费')
@@ -406,7 +418,7 @@ function submitEntry(f){
     if(others+amount>target.amount)throw Error('累计金额已超出原消费，请检查关联记录')
   }
   Object.assign(t,{name:f.name.trim(),date:f.date,paidDate:f.paidDate||'',category:f.category.trim()||'其他',account:f.account.trim()||'现金',kind:f.kind,currency:f.currency,amount,share:s,note:f.note.trim(),reviewed:true})
-  delete t.targetId;delete t.candidateId;delete t.mirrorId
+  delete t.targetId;delete t.candidateId;delete t.mirrorId;delete t.matchReason
   if(f.kind==='repayment')t.funding=f.funding.trim()
   else delete t.funding
   if(f.kind==='transfer')t.transferDirection=f.transferDirection
@@ -414,6 +426,7 @@ function submitEntry(f){
   if(f.targetId)t.targetId=f.targetId
   if(f.mirrorId)t.mirrorId=f.mirrorId
   if(!old)next.transactions.push(t)
+  if(spending(t))matchReceipts(next.transactions)
   return save(next)
 }
 function account(val){
@@ -511,7 +524,7 @@ async function action(key,val){
     case 'delete':{
       const next=structuredClone(book)
       next.transactions=next.transactions.filter(r=>r.id!==val)
-      for(const r of next.transactions)for(const k of ['targetId','candidateId','mirrorId'])if(r[k]===val){delete r[k];delete r.reviewed}
+      for(const r of next.transactions)for(const k of ['targetId','candidateId','mirrorId'])if(r[k]===val){delete r[k];delete r.reviewed;if(k==='targetId')delete r.matchReason}
       ask('删除记录','删除这条手动记录并解除相关关联？','删除',()=>save(next,'已删除'))
       break
     }

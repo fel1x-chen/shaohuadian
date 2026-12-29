@@ -1,4 +1,4 @@
-import {needsReview, spending} from './ledger.mjs'
+import {needsReview, receiptOffset, spending} from './ledger.mjs'
 
 const wallets = ['微信', '支付宝']
 const credits = ['花呗', '京东白条', '抖音月付']
@@ -112,59 +112,110 @@ function matchStatements(rows, changed) {
   }
 }
 
-function suggestion(receipt, purchase, days) {
-  if (receipt.kind === 'collection') {
-    if (purchase.share != null && purchase.amount-purchase.share >= receipt.amount) return 3
-    return days <= 3 && receipt.amount < purchase.amount && purchase.amount % receipt.amount === 0 ? 1 : 0
+const time = t => Date.parse(t.date+'T'+(t.time||'00:00:00')+'Z') / 3600000
+const refundType = t => /红包/.test(t.note)?'红包':/转账/.test(t.note)?'转账':'商户'
+
+// 同一组只能命中一个原单，同一原单也不能被多组同时认领。
+function linkUnique(groups, candidates, link, reason) {
+  const claims = new Map()
+  for (const group of groups) {
+    const options = candidates(group)
+    if (options.length === 1) addTo(claims,options[0],group)
   }
-  const name = norm(purchase.name)
-  const merchant = name.length >= 2 && norm(receipt.name + ' ' + receipt.note).includes(name)
-  return Number(merchant)*2 + Number(receipt.amount === purchase.amount && receipt.source === purchase.source)
+  for (const [purchase, claimsForPurchase] of claims) {
+    if (claimsForPurchase.length !== 1) continue
+    for (const r of claimsForPurchase[0]) link(r,purchase,reason)
+  }
 }
 
-function matchReceipts(rows, changed) {
-  const lookup = new Map(rows.map(t => [t.id,t]))
-  const originals = new Map(), purchases = [], refunded = new Map()
+function receiptGroups(receipts, key, hours) {
+  const buckets = new Map(), groups = []
+  for (const r of receipts.sort((a,b)=>time(a)-time(b))) {
+    const k = JSON.stringify([r.source,r.currency,key(r)])
+    let group = buckets.get(k)
+    if (!group || time(r)-time(group.at(-1))>hours) {
+      group = []
+      buckets.set(k,group)
+      groups.push(group)
+    }
+    group.push(r)
+  }
+  return groups
+}
+
+export function matchReceipts(rows) {
+  const lookup = new Map(rows.map(t=>[t.id,t]))
+  const purchases = rows.filter(t=>spending(t)&&!t.mirrorId)
+  const originals = new Map(), refunds = new Map(), collected = new Map()
+  const pending = []
+  const closed = t => t.kind==='ignore' && /交易关闭/.test(t.note)
+  function track(r) {
+    const totals = r.kind==='refund'?refunds:collected
+    totals.set(r.targetId,(totals.get(r.targetId)||0)+r.amount)
+  }
+  function link(r,p,reason) {
+    r.targetId=p.id
+    r.matchReason=reason
+    track(r)
+  }
   for (const t of rows) {
-    if (spending(t) && t.ref) addTo(originals,t.ref,t)
-    if (spending(t) && !t.mirrorId) purchases.push(t)
-    if (t.mirrorId) continue
-    const parent = lookup.get(t.targetId)
-    if (parent?.mirrorId) t.targetId = parent.mirrorId
-    if (t.kind === 'refund' && t.targetId) refunded.set(t.targetId,(refunded.get(t.targetId)||0)+t.amount)
-  }
-  purchases.sort((a,b) => b.date.localeCompare(a.date))
-  const dates = new Map()
-  for (const t of rows) if (!dates.has(t.date)) dates.set(t.date,day(t))
-  for (const r of rows) {
-    if (!incoming(r) || r.mirrorId || r.targetId || r.reviewed || incoming(lookup.get(r.candidateId))) continue
-    const valid = p => p.currency === r.currency && p.date <= r.date && p.amount >= r.amount
-    const refs = (originals.get(r.originalRef) || []).filter(valid)
-    const local = refs.filter(p => r.source === p.source)
-    const ids = new Set((local.length ? local : refs).map(p => p.mirrorId || p.id))
-    if (ids.size === 1) {
-      const id = [...ids][0]
-      const total = (refunded.get(id) || 0) + r.amount
-      if (r.kind === 'refund' && total > lookup.get(id).amount) r.candidateId = id
-      else {
-        r.targetId = id
-        delete r.candidateId
-        if (r.kind === 'refund') refunded.set(id,total)
-      }
-      continue
+    if (t.ref && (spending(t)||closed(t))) addTo(originals,t.ref,t)
+    if (t.mirrorId || !incoming(t)) continue
+    if (t.matchReason && !t.reviewed) {
+      delete t.targetId
+      delete t.matchReason
     }
-    let score = 0
-    for (const p of purchases) {
-      const days = dates.get(r.date)-dates.get(p.date)
-      if (days > 120) break
-      if (!valid(p) || (!changed.has(p.id) && !changed.has(r.id))) continue
-      const value = suggestion(r,p,days)
-      if (value > score) {
-        r.candidateId = p.id
-        score = value
-      }
-    }
+    const parent=lookup.get(t.targetId)
+    if (parent?.mirrorId) t.targetId=parent.mirrorId
+    if (t.targetId) {track(t);continue}
+    if (t.reviewed||incoming(lookup.get(t.candidateId))) continue
+    delete t.candidateId
+    pending.push(t)
   }
+  const remaining = p => p.amount-Math.max(p.refunded||0,refunds.get(p.id)||0)-(collected.get(p.id)||0)
+  const loose = []
+  for (const r of pending) {
+    const prefix = !r.originalRef && r.source==='支付宝' && r.kind==='refund' && r.ref?.match(/^(\d{28})_/)
+    const ref = r.originalRef || prefix?.[1]
+    if (!ref) {loose.push(r);continue}
+    const refs = (originals.get(ref)||[]).filter(p=>p.currency===r.currency && p.date<=r.date &&
+      (!closed(p)||(r.kind==='refund' && p.source===r.source && p.amount===r.amount && norm(p.name)===norm(r.name))))
+    const local=refs.filter(p=>p.source===r.source)
+    const ids=new Set((local.length?local:prefix?[]:refs).map(p=>p.mirrorId||p.id))
+    if (ids.size!==1) continue
+    const p=lookup.get([...ids][0])
+    const room=r.kind==='refund'?p.amount-(refunds.get(p.id)||0):remaining(p)
+    if (r.amount>room) {r.candidateId=p.id;continue}
+    link(r,p,closed(p)?'原单已关闭':'原单号')
+  }
+
+  const returns=loose.filter(t=>t.kind==='refund')
+  const sameChannel=(p,r)=>p.source===r.source && p.currency===r.currency && p.account===r.account &&
+    time(p)<=time(r) && day(r)-day(p)<=30 && refundType(p)===refundType(r)
+  const marked=purchases.filter(p=>!refunds.has(p.id)&&(p.refunded||/对方已退还/.test(p.note)))
+  linkUnique(returns.map(r=>[r]), ([r])=>marked.filter(p=>sameChannel(p,r)&&
+    (p.refunded===r.amount || (p.amount===r.amount && /对方已退还/.test(p.note) && /转账-退款/.test(r.note)))),
+    link,'原单退款状态')
+  const splits=receiptGroups(returns.filter(r=>!r.targetId),r=>[r.account,r.name],1)
+  linkUnique(splits.filter(g=>g.length>1), group=>{
+    const total=group.reduce((n,r)=>n+r.amount,0)
+    return marked.filter(p=>!refunds.has(p.id) && p.refunded===total && norm(p.name).length>=2 &&
+      group.every(r=>sameChannel(p,r)&&norm(r.name+' '+r.note).includes(norm(p.name))))
+  },link,'多笔退款合计')
+
+  const groups=receiptGroups(loose.filter(r=>r.kind==='collection'),r=>r.amount,12)
+  linkUnique(groups, group=>{
+    const first=group[0], total=first.amount*group.length
+    const distinct=new Set(group.map(t=>norm(t.name))).size===group.length
+    if (!distinct || time(group.at(-1))-time(first)>36) return []
+    return purchases.filter(p=>{
+      if (p.currency!==first.currency || p.kind==='fee' || time(p)>time(first)) return false
+      const balance=remaining(p)
+      if (p.share!=null) return balance-p.share===total && day(first)-day(p)<=120
+      return group.length>1 && !collected.has(p.id) && time(first)-time(p)<=72 && balance>=total &&
+        Math.abs(balance-total-first.amount)<=group.length
+    })
+  },link,'AA 分摊金额')
 }
 
 export function preview(book, files) {
@@ -173,7 +224,7 @@ export function preview(book, files) {
   const hashes = new Set(copy.batches.flatMap(b => b.files.map(f => f.hash)).filter(Boolean))
   const existing = new Map(), changed = new Set(), covered = new Set()
   for (const t of copy.transactions) addTo(existing, t.importKey || identity(t), t)
-  const result = {book:copy, added:0, skipped:0, updated:0, matched:0, review:0, transfers:0, batchId:''}
+  const result = {book:copy, added:0, skipped:0, updated:0, matched:0, review:0, transfers:0, offsets:0, batchId:''}
   for (const {filename,hash,source,account='',rows,errors=[]} of files) {
     if (hashes.has(hash) || !rows.length) {
       result.skipped += rows.length
@@ -214,8 +265,8 @@ export function preview(book, files) {
   }
   if (!changed.size) return result
   matchStatements(copy.transactions,changed)
-  matchReceipts(copy.transactions,changed)
-  const fields = ['kind','transferDirection','amount','date','time','note','category','refunded','paidDate','mirrorId','targetId','candidateId']
+  matchReceipts(copy.transactions)
+  const fields = ['kind','transferDirection','amount','date','time','note','category','refunded','paidDate','mirrorId','targetId','candidateId','matchReason']
   copy.transactions.forEach((t,i) => {
     const before = book.transactions[i]
     if (before) {
@@ -226,6 +277,7 @@ export function preview(book, files) {
       }
     }
     if (changed.has(t.id) && needsReview(t)) result.review++
+    if (changed.has(t.id) && receiptOffset(t)) result.offsets++
     if (changed.has(t.id) && !t.mirrorId && t.kind === 'transfer' && t.transferDirection) result.transfers++
     if ((t.mirrorId && !before?.mirrorId) || (t.targetId && !before?.targetId)) result.matched++
   })
@@ -271,6 +323,7 @@ export function rollback(book, batchId) {
     for (const field of ['mirrorId','targetId','candidateId']) {
       if (t[field] && !lookup.has(t[field])) {
         delete t[field]
+        if (field === 'targetId') delete t.matchReason
         if (field !== 'candidateId') delete t.reviewed
       }
     }

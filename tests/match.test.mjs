@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {preview, rollback} from '../static/match.mjs'
-import {ledger, needsReview} from '../static/ledger.mjs'
+import {ledger, needsReview, summary} from '../static/ledger.mjs'
 
 const empty = {transactions:[],batches:[],accounts:[],settings:{}}
 const coffee = {date:'2026-11-05',time:'',name:'小屋咖啡',amount:1900,currency:'CNY',
@@ -125,12 +125,16 @@ test('partial refunds can arrive before the purchase; cumulative status and deta
   const r = {...coffee,kind:'refund',date:'2026-12-03',amount:300,ref:'r1',originalRef:coffee.ref}
   const two = file('微信','returns',r,{...r,ref:'r2',amount:500})
   const first = preview(empty,[two])
-  assert.equal(first.review,2)
+  assert.equal(first.review,0)
+  const dec=['2026-12-01','2026-12-31']
+  const early=summary(ledger(first.book),dec,{unit:'CNY'})
+  assert.deepEqual([early.income,early.cost,early.inflow],[0,-800,800])
   const purchase = file('微信','order',{...coffee,refunded:800})
   const both = preview(first.book,[purchase])
   assert.equal(both.matched,2)
   const active = [...ledger(both.book).entries.values()]
   assert.equal(active.find(t=>t.ref===coffee.ref).cost,1100)
+  assert.equal(summary(ledger(both.book),dec,{unit:'CNY'}).cost,0)
   assert.deepEqual(rollback(both.book,both.batchId),first.book)
   const excessive = preview(both.book,[file('微信','excess',{...r,ref:'r3',amount:1200})])
   assert.equal(excessive.review,1)
@@ -168,15 +172,48 @@ test('settled card charge replaces preauthorization and can be undone', () => {
   assert.deepEqual(rollback(b.book,b.batchId),a.book)
 })
 
-test('AA receipts without an original reference stay suggestions until confirmed', () => {
+test('unmatched AA offsets on cash date, then moves to a unique original when it arrives', () => {
   const bill = {...coffee,name:'聚餐',amount:48000}
-  const r = {...coffee,kind:'collection',name:'群收款',ref:'p1',amount:12000}
-  const p = preview(empty,[file('微信','aa',bill,r,{...r,ref:'p2'})])
-  const [expense,...receipts] = p.book.transactions
-  assert.equal(p.review,2)
-  assert.ok(receipts.every(t=>needsReview(t)&&t.candidateId===expense.id))
-  assert.equal(ledger(p.book).entries.get(expense.id).cost,48000)
-  expense.share = 12000
-  for (const t of receipts) t.targetId = expense.id
-  assert.equal(ledger(p.book).entries.get(expense.id).due,12000)
+  const r = {...coffee,kind:'collection',name:'甲',ref:'p1',amount:12000,time:'23:55:00',paidDate:'2026-11-06'}
+  const receiptFile=file('微信','aa',r,{...r,date:'2026-11-06',time:'00:12:00',name:'乙',ref:'p2'},
+    {...r,date:'2026-11-06',time:'01:00:00',name:'丙',ref:'p3'})
+  const early=preview(empty,[receiptFile])
+  const daily=b=>summary(ledger(b),[r.paidDate,r.paidDate],{unit:'CNY'})
+  assert.equal(early.review,0)
+  assert.deepEqual([daily(early.book).cost,daily(early.book).income,daily(early.book).inflow],[-36000,0,36000])
+  const late=preview(early.book,[file('支付宝','bill',bill)])
+  assert.equal(late.matched,3)
+  assert.equal(daily(late.book).cost,0)
+  assert.equal(ledger(late.book).entries.get(late.book.transactions.at(-1).id).cost,12000)
+  assert.deepEqual(rollback(late.book,late.batchId),early.book)
+  const tie=preview(empty,[receiptFile,file('微信','two',bill,{...bill,ref:'bill2'})])
+  assert.equal(tie.matched,0)
+  assert.equal(daily(tie.book).cost,-36000)
+})
+
+test('a closed order and split refunds already in the purchase status do not reduce spending twice',()=>{
+  const ref='1234567890123456789012345678'
+  const closed={...coffee,kind:'ignore',ref,note:'交易关闭'}
+  const r={...coffee,kind:'refund',ref:ref+'_refund'}
+  const split={...coffee,refunded:700}
+  const p=preview(empty,[file('支付宝','alipay',closed,r),
+    file('微信','wx',split,{...r,ref:'p1',amount:500},{...r,ref:'p2',amount:200})])
+  assert.equal(p.matched,3)
+  assert.equal(p.book.transactions[1].targetId,p.book.transactions[0].id)
+  const report=summary(ledger(p.book),[coffee.date,coffee.date],{unit:'CNY'})
+  assert.deepEqual([report.cost,report.income,report.inflow],[1200,0,2600])
+})
+
+test('reviewed links survive and only an unambiguous refund status is matched',()=>{
+  const refund={...coffee,kind:'refund',ref:'r'}
+  const credited={...coffee,refunded:coffee.amount}
+  const first=preview(empty,[file('微信','wx',credited,refund)])
+  assert.equal(first.matched,1)
+  assert.ok(!needsReview(first.book.transactions[1]))
+  const extra=file('微信','next',{...credited,ref:'other'})
+  const tie=preview(first.book,[extra])
+  assert.equal(tie.book.transactions[1].targetId,undefined)
+  first.book.transactions[1].reviewed=true
+  const manual=preview(first.book,[extra])
+  assert.equal(manual.book.transactions[1].targetId,first.book.transactions[0].id)
 })

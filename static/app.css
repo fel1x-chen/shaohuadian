@@ -56,7 +56,10 @@ header{margin-bottom:23px}.mobile{display:none}
 .faint{background:var(--bg);padding:14px;border-radius:12px}
 .search{display:flex;gap:9px;flex-wrap:wrap}.search input{flex:2;min-width:185px}.search select{flex:1;min-width:120px}
 .chart{display:flex;height:128px;gap:5px;align-items:end;padding-top:12px}.bar{flex:1;display:flex;align-items:center;justify-content:flex-end;flex-direction:column;gap:6px;height:100%;min-width:0}
-.bar div{max-width:38px;background:#448369;border-radius:5px;width:100%;min-height:2px}.bar small{font-size:11px;white-space:nowrap;min-height:17px}
+.bar div{position:relative;flex:1;width:100%;display:flex;justify-content:center}.bar small{font-size:11px;white-space:nowrap;min-height:17px}
+.bar i{position:absolute;bottom:var(--zero);width:100%;max-width:38px;min-height:2px;border-radius:5px;background:#448369}
+.signed .bar div::before{content:"";position:absolute;inset-inline:-3px;bottom:var(--zero);height:1px;background:#cfdbd4}
+.bar i.offset{transform:translateY(100%);background:#769ad0}.legend.offset b{color:#446994}
 .legend{padding-top:12px}.legend i{border-radius:30px;width:9px;height:9px;display:inline-block}.legend .track{height:6px;margin-left:19px}
 dialog{border:none;width:min(510px,94vw);border-radius:24px;padding:24px;color:var(--ink);max-height:90dvh;overscroll-behavior:contain;box-shadow:0 20px 100px #132e2733}
 dialog::backdrop{background:#10251e60;backdrop-filter:blur(3px)}body:has(dialog[open]){overflow:hidden}

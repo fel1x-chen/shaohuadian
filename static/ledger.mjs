@@ -20,7 +20,8 @@ export function isCredit(name,accounts){
   const key=accountKey(name,accounts)
   return (accounts.find(a=>a.name===key)?.type??(credits.some(x=>key.includes(x))?'credit':'cash'))==='credit'
 }
-export const needsReview = t=>!t.mirrorId&&!t.reviewed&&!!(t.candidateId||(['refund','collection'].includes(t.kind)&&!t.targetId))
+export const needsReview = t=>!t.mirrorId&&!t.reviewed&&!!t.candidateId
+export const receiptOffset = t=>!t.mirrorId&&!t.targetId&&!t.candidateId&&['refund','collection'].includes(t.kind)
 const aliases={
   餐饮美食:'餐饮',美食:'餐饮',美食餐饮:'餐饮',交通出行:'交通',医疗健康:'医疗',教育培训:'教育',
   文化休闲:'娱乐',休闲娱乐:'娱乐',日用百货:'购物',服饰装扮:'购物',数码电器:'购物',住房物业:'居住'
@@ -76,6 +77,12 @@ export function ledger(book){
     t.due=spending(t)?Math.max(0,net-t.cost-t.collected):0
     if(t.due)shares.push(t)
     t.cashDate=t.paidDate||t.date
+    t.bookDate=t.date
+    if(receiptOffset(t)){
+      t.category=t.kind==='refund'?'退款抵减':'AA 回款抵减'
+      t.bookDate=t.cashDate
+      t.cost=-t.amount
+    }
     t.key=accountKey(t.account,book.accounts)
     t.credit=isCredit(t.account,book.accounts)
     t.income=t.kind==='income'?t.amount:0
@@ -100,22 +107,22 @@ export function summary(data,period,settings,quotes={}){
   const [start,end]=period,inside=d=>d>=start&&d<=end
   const s={cost:0,income:0,inflow:0,outflow:0,missing:0,converted:0,groups:Object.create(null),daily:{},rows:[],flowRows:[]}
   for(const t of data.entries.values()){
-    const inBook=inside(t.date),inFlow=inside(t.cashDate)
+    const inBook=inside(t.bookDate),inFlow=inside(t.cashDate)
     if(!inBook&&!inFlow)continue
     if(inBook&&t.kind!=='transfer')s.rows.push(t)
     if(inFlow&&(t.inflow||t.outflow))s.flowRows.push(t)
     const accrual=inBook&&(t.cost||t.income)
     const cash=inFlow&&(t.inflow||t.outflow)
-    const tradeRate=accrual&&rateFor(t,settings,quotes,t.date)
+    const tradeRate=accrual&&rateFor(t,settings,quotes,t.bookDate)
     const cashRate=cash&&rateFor(t,settings,quotes,t.cashDate)
     if((accrual&&!tradeRate)||(cash&&!cashRate))s.missing++
     else if((accrual||cash)&&t.currency!==settings.unit)s.converted++
     if(tradeRate){
-      const cost=Math.round(t.cost*tradeRate.factor)
+      const cost=Math.sign(t.cost)*Math.round(Math.abs(t.cost)*tradeRate.factor)
       s.cost+=cost;s.income+=Math.round(t.income*tradeRate.factor)
       if(cost){
         s.groups[t.category]=(s.groups[t.category]||0)+cost
-        s.daily[t.date]=(s.daily[t.date]||0)+cost
+        s.daily[t.bookDate]=(s.daily[t.bookDate]||0)+cost
       }
     }
     if(cashRate){
