@@ -7,6 +7,18 @@ const cny={unit:'CNY'}
 const paid={id:'p',date:jan[1],name:'聚餐',kind:'expense',currency:'CNY',category:'餐饮',amount:48000,account:'建设银行'}
 function book(...entries){return {transactions:entries,accounts:[]}}
 
+test('own transfers move account balances and cash flows only, including one-sided imports',()=>{
+  const inbound={...paid,kind:'transfer',transferDirection:'in',account:'DBS',currency:'SGD'}
+  const outbound={...inbound,id:'o',transferDirection:'out',account:'中行新加坡'}
+  const b=book(inbound,outbound)
+  const data=ledger(b)
+  const s=summary(data,jan,{unit:'SGD'})
+  assert.deepEqual([s.cost,s.income,s.inflow,s.outflow,s.rows.length,s.flowRows.length],[0,0,48000,48000,0,2])
+  assert.deepEqual(accountsFor(b,data).map(a=>a.change),[48000,-48000])
+  const one=summary(ledger(book(inbound)),jan,cny,{[jan[1]]:{SGD:1.5,CNY:7.5}})
+  assert.deepEqual([one.cost,one.income,one.inflow,one.outflow],[0,0,240000,0])
+})
+
 test('equivalent category names share one total, keeping raw records and manual choices',()=>{
   const b=book({...paid,category:'餐饮美食',source:'支付宝',refunded:3000},
     {...paid,id:'q',category:'美食'}, {...paid,id:'r',category:'其他',source:'微信'},

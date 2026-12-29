@@ -10,6 +10,30 @@ const file = (source,hash,...rows) => ({source,hash,rows,filename:hash+'.csv',er
 const wx = file('微信','wx',coffee)
 const bank = file('建设银行','ccb',{...coffee,account:'',name:'财付通-微信支付',ref:'ccb-3'})
 
+test('own transfers match a full counterparty, keep both legs and survive overlapping exports',()=>{
+  const owner={...empty,settings:{ownerName:'Lee Ming'}}
+  const debit={...coffee,ref:'',counterparty:'LEE  MING',name:'FAST',currency:'SGD',account:'DBS'}
+  const credit={...debit,kind:'income',counterparty:'lee ming',account:'中行新加坡'}
+  const first=preview(owner,[file('DBS','a',debit),file('中行新加坡','b',credit)])
+  assert.equal(first.transfers,2)
+  assert.deepEqual(first.book.transactions.map(t=>[t.kind,t.transferDirection]),[['transfer','out'],['transfer','in']])
+  assert.equal(debit.kind,'expense')
+  assert.equal(preview(first.book,[file('DBS','later',debit)]).skipped,1)
+  assert.deepEqual(rollback(first.book,first.batchId),owner)
+  const others=file('DBS','other',{...debit,counterparty:'Lee Ming Trading'},
+    {...debit,counterparty:'',note:'Lee Ming'}, {...debit,kind:'refund'}, {...debit,refunded:100})
+  assert.equal(preview(owner,[others]).transfers,0)
+  assert.equal(preview(empty,[file('DBS','a',debit)]).transfers,0)
+})
+
+test('wallet and bank entries on opposite sides of a transfer do not merge',()=>{
+  const out={...coffee,kind:'transfer',transferDirection:'out'}
+  const into={...out,transferDirection:'in'}
+  const result=preview(empty,[file('微信','out',out),file('建设银行','in',into)])
+  assert.equal(result.matched,0)
+  assert.equal(ledger(result.book).entries.size,2)
+})
+
 test('preview is isolated; file hashes and overlapping exports do not inflate spend', () => {
   const first = preview(empty,[wx,wx])
   assert.equal(first.added,1)

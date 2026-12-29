@@ -79,8 +79,9 @@ export function ledger(book){
     t.key=accountKey(t.account,book.accounts)
     t.credit=isCredit(t.account,book.accounts)
     t.income=t.kind==='income'?t.amount:0
-    t.inflow=['income','collection','refund'].includes(t.kind)&&!t.credit?t.amount:0
-    t.outflow=t.kind==='repayment'||(!t.credit&&['expense','fee'].includes(t.kind))?t.amount:0
+    const move=t.kind==='transfer'&&t.transferDirection
+    t.inflow=!t.credit&&(move==='in'||['income','collection','refund'].includes(t.kind))?t.amount:0
+    t.outflow=t.kind==='repayment'||(!t.credit&&(move==='out'||['expense','fee'].includes(t.kind)))?t.amount:0
     t.debt=t.credit?(['expense','fee'].includes(t.kind)?t.amount:['refund','repayment'].includes(t.kind)?-t.amount:0):0
   }
   return {entries,shares,transactions}
@@ -101,7 +102,7 @@ export function summary(data,period,settings,quotes={}){
   for(const t of data.entries.values()){
     const inBook=inside(t.date),inFlow=inside(t.cashDate)
     if(!inBook&&!inFlow)continue
-    if(inBook)s.rows.push(t)
+    if(inBook&&t.kind!=='transfer')s.rows.push(t)
     if(inFlow&&(t.inflow||t.outflow))s.flowRows.push(t)
     const accrual=inBook&&(t.cost||t.income)
     const cash=inFlow&&(t.inflow||t.outflow)

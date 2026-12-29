@@ -8,6 +8,13 @@ const primary = t => wallets.includes(t.source) || credits.includes(t.source) ||
 const day = t => Date.parse(t.date) / 86400000
 const norm = s => (s || '').normalize('NFKC').toLowerCase().replace(/\s/g, '')
 
+export function ownTransfer(t, ownerName) {
+  if (!ownerName || !t.counterparty || t.refunded || t.reviewed) return
+  if (norm(t.counterparty) !== norm(ownerName)) return
+  if (t.kind === 'income') return 'in'
+  if (t.kind === 'expense') return 'out'
+}
+
 // Keep the original import identity even if the user subsequently edits the transaction.
 function identity(t) {
   const account = primary(t) && t.ref ? '' : t.account
@@ -25,6 +32,7 @@ function addTo(index, key, item) {
 function updateStatus(old, row) {
   if (old.kind === 'pending' && row.kind !== 'pending') {
     for (const k of ['kind', 'amount', 'date', 'time', 'note']) old[k] = row[k]
+    if (row.transferDirection) old.transferDirection = row.transferDirection
     if (!old.reviewed) old.category = row.category
   }
   if (row.refunded > (old.refunded || 0)) old.refunded = row.refunded
@@ -38,6 +46,8 @@ function bankName(name) {
 }
 
 function evidence(payment, statement) {
+  if (statement.kind === 'transfer' && payment.transferDirection !== statement.transferDirection) return 0
+  if (payment.kind === 'transfer' && payment.transferDirection === 'in' && statement.kind === 'expense') return 0
   if (payment.kind !== statement.kind &&
       !(statement.kind === 'income' && incoming(payment)) &&
       !(statement.kind === 'expense' && ['repayment','transfer'].includes(payment.kind))) return 0
@@ -163,7 +173,7 @@ export function preview(book, files) {
   const hashes = new Set(copy.batches.flatMap(b => b.files.map(f => f.hash)).filter(Boolean))
   const existing = new Map(), changed = new Set(), covered = new Set()
   for (const t of copy.transactions) addTo(existing, t.importKey || identity(t), t)
-  const result = {book:copy, added:0, skipped:0, updated:0, matched:0, review:0, batchId:''}
+  const result = {book:copy, added:0, skipped:0, updated:0, matched:0, review:0, transfers:0, batchId:''}
   for (const {filename,hash,source,account='',rows,errors=[]} of files) {
     if (hashes.has(hash) || !rows.length) {
       result.skipped += rows.length
@@ -179,6 +189,9 @@ export function preview(book, files) {
         (raw.kind === 'repayment' && [...credits,'信用卡'].includes(raw.account))
       const t = {...raw,source,account:(fixed && raw.account) || account || raw.account || source}
       const key = identity(t)
+      // Keep the bank's original direction in the import key, even after reclassification.
+      const direction = ownTransfer(t, book.settings.ownerName)
+      if (direction) Object.assign(t, {kind:'transfer', transferDirection:direction})
       const occurrence = t.ref ? 0 : (counts.get(key) || 0)
       counts.set(key,occurrence+1)
       const old = existing.get(key)?.[occurrence]
@@ -202,7 +215,7 @@ export function preview(book, files) {
   if (!changed.size) return result
   matchStatements(copy.transactions,changed)
   matchReceipts(copy.transactions,changed)
-  const fields = ['kind','amount','date','time','note','category','refunded','paidDate','mirrorId','targetId','candidateId']
+  const fields = ['kind','transferDirection','amount','date','time','note','category','refunded','paidDate','mirrorId','targetId','candidateId']
   copy.transactions.forEach((t,i) => {
     const before = book.transactions[i]
     if (before) {
@@ -213,6 +226,7 @@ export function preview(book, files) {
       }
     }
     if (changed.has(t.id) && needsReview(t)) result.review++
+    if (changed.has(t.id) && !t.mirrorId && t.kind === 'transfer' && t.transferDirection) result.transfers++
     if ((t.mirrorId && !before?.mirrorId) || (t.targetId && !before?.targetId)) result.matched++
   })
   Object.assign(batch, {covered:[...covered],added:result.added,updated:result.updated,skipped:result.skipped})

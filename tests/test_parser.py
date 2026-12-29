@@ -78,6 +78,25 @@ class ParserTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 parse_file(name, b"not a statement")
 
+    def test_counterparty_and_transfer_direction_are_not_inferred_from_notes(self):
+        raw = """日期,交易类型,交易对方,金额,收/支,备注
+2026-02-01,转账,EXAMPLE,10,收入,
+2026-02-02,本人互转,EXAMPLE,12,支出,
+2026-02-03,转入,EXAMPLE,13,,
+2026-02-04,转出,EXAMPLE,14,,
+2026-02-05,本人互转,EXAMPLE,15,,
+2026-02-06,本人互转,EXAMPLE,-16,,
+2026-02-07,消费,,17,支出,EXAMPLE
+"""
+        parsed = parse_file("转账.csv", raw.encode())
+        self.assertEqual(parsed["errors"], [])
+        rows = parsed["rows"]
+        self.assertEqual((rows[0]["kind"], rows[0]["counterparty"]), ("income", "EXAMPLE"))
+        self.assertTrue(all(r["kind"] == "transfer" for r in rows[1:6]))
+        self.assertEqual([r.get("transferDirection") for r in rows[1:6]], ["out", "in", "out", None, "out"])
+        self.assertEqual(rows[-1]["name"], "EXAMPLE")
+        self.assertNotIn("counterparty", rows[-1])
+
     def test_encrypted_zip_requires_its_own_password(self):
         buf = BytesIO()
         password = "测试-12345"
@@ -120,24 +139,29 @@ Balance Brought Forward SGD 2.50-
 05/02/2026 Advice FAST Payment / Receipt 1,000.00 997.50
 FROM: EXAMPLE
 06/02/2026 Interest Earned 0.10 997.60
-28/02/2026 997.60
-Total Balance Carried Forward in SGD: 7.50 1,000.10 997.60""",
+07/02/2026 Advice FAST Payment / Receipt 1.00 996.60
+TO: EXAMPLE
+28/02/2026 996.60
+Total Balance Carried Forward in SGD: 8.50 1,000.10 996.60""",
             "Information and notices",
         ]
         with open_pdf() as document:
             document.pages = [Mock(extract_text=Mock(return_value=page)) for page in pages]
         parsed = parse_file("statement.pdf", b"pdf")
         self.assertEqual((parsed["source"], parsed["errors"]), ("DBS", []))
-        debit, deposit, interest = parsed["rows"]
+        debit, deposit, interest, withdrawal = parsed["rows"]
         self.assertEqual((debit["name"], debit["kind"], debit["date"], debit["currency"], debit["amount"]),
                          ("EXAMPLE CAFE", "expense", "2026-02-04", "SGD", 750))
         self.assertNotIn("XXXX", debit["note"])
+        self.assertNotIn("counterparty", debit)
         self.assertEqual((deposit["name"], deposit["kind"], deposit["amount"]), ("EXAMPLE", "income", 100000))
+        self.assertEqual(deposit["counterparty"], "EXAMPLE")
+        self.assertEqual((withdrawal["counterparty"], withdrawal["kind"]), ("EXAMPLE", "expense"))
         self.assertEqual((interest["name"], interest["amount"]), ("Interest Earned", 10))
         for old, new, message in [
                 ("Forward SGD 2.50-", "Forward SGD 2.51-", "期初余额"),
                 ("0.10 997.60", "0.20 997.60", "金额与余额"),
-                ("1,000.10 997.60", "1,000.20 997.60", "收付合计")]:
+                ("1,000.10 996.60", "1,000.20 996.60", "收付合计")]:
             with self.subTest(message):
                 document.pages[2].extract_text.return_value = pages[2].replace(old, new)
                 with self.assertRaisesRegex(ValueError, message):

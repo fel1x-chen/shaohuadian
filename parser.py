@@ -22,6 +22,7 @@ HEADERS = {
     "date": "日期 交易日期 交易日 交易日期时间 入账日期 记账日期 记帐日期 交易时间 交易创建时间 消费时间 消费日期 下单时间 付款时间 发生时间 Date TransactionDate TxnDate PostingDate PostedDate ValueDate",
     "time": "时间 交易时间 记账时间 记帐时间 Time TransactionTime",
     "name": "名称 交易对方 对方户名 对方账户名 对方账号与户名 商户名称 商户 商家名称 交易名称 交易描述 Payee Merchant Description TransactionDescription Particulars TransactionDetails Details Narrative",
+    "counterparty": "交易对方 对方户名 对方账户名 对方账号与户名 Payee Counterparty",
     "item": "商品 商品说明 商品名称 订单名称 订单信息 交易内容 用途 交易地点/附言 交易场所 摘要 业务摘要 TransactionRef1 Reference1",
     "amount": "金额 交易金额 收支金额 收入/支出金额 发生额 订单金额 实付金额 消费金额 入账金额 记账金额 Amount TransactionAmount",
     "debit": "支出 支出金额 支出额 借方发生额 借方金额 借方 转出金额 Debit DebitAmount Withdrawal Withdrawals MoneyOut",
@@ -164,11 +165,11 @@ def _kind(fields, direction, description, status):
         return "repayment"
     if direction != "expense" and re.search(r"群收款|AA\s*[收回]款|收回垫付|collection", description, re.I):
         return "collection"
-    if re.search("本人转账|账户互转|零钱提现|零钱充值|余额提现|余额充值|余额宝转|零钱通转", description):
+    if kind == "本人互转" or re.search("本人转账|账户互转|零钱提现|零钱充值|余额提现|余额充值|余额宝转|零钱通转", description):
         return "transfer"
     if direction:
         return direction
-    if kind in ("本人互转", "转账", "转入", "转出", "transfer") or fields["direction"] in ("不计收支", "中性交易"):
+    if kind in ("转账", "转入", "转出", "transfer") or fields["direction"] in ("不计收支", "中性交易"):
         return "transfer"
     if kind in ("收入", "income", "工资", "收款"):
         return "income"
@@ -192,9 +193,9 @@ def _row(raw, columns, source, default_currency, line):
         direction = "income" if amount > 0 else "expense"
     else:
         amount = _cents(fields["amount"])
-        if direction in ("支", "支出", "借", "借方", "debit", "dr", "d", "付"):
+        if direction in ("支", "支出", "转出", "借", "借方", "debit", "dr", "d", "付"):
             direction = "expense"
-        elif direction in ("收", "收入", "贷", "贷方", "credit", "cr", "c"):
+        elif direction in ("收", "收入", "转入", "贷", "贷方", "credit", "cr", "c"):
             direction = "income"
         elif direction in ("不计收支", "中性交易", "/", "-"):
             direction = ""
@@ -202,7 +203,7 @@ def _row(raw, columns, source, default_currency, line):
             raise ValueError("无法识别收支方向")
     if not amount:
         raise ValueError("缺少非零金额")
-    name = fields["name"] or fields["item"] or fields["note"] or fields["kind"]
+    name = fields["name"] or fields["item"] or fields["note"] or fields["kind"] or fields["counterparty"]
     if not name:
         raise ValueError("缺少交易名称")
     description = " ".join([fields["kind"], fields["category"], name, fields["item"], fields["note"], fields["detail"]]).strip()
@@ -242,6 +243,15 @@ def _row(raw, columns, source, default_currency, line):
                   category=fields["category"], account=account, ref=fields["ref"],
                   originalRef=fields["originalRef"], line=line,
                   note=" · ".join(dict.fromkeys(s for s in note if s and s not in (name, "/"))))
+    if fields["counterparty"] and kind in ("income", "expense", "transfer"):
+        result["counterparty"] = fields["counterparty"]
+    if kind == "transfer":
+        if direction:
+            result["transferDirection"] = "in" if direction == "income" else "out"
+        elif fields["kind"] in ("转入", "转出"):
+            result["transferDirection"] = "in" if fields["kind"] == "转入" else "out"
+        elif amount < 0 or "+" in fields["amount"]:
+            result["transferDirection"] = "out" if amount < 0 else "in"
     if kind == "repayment" and method and method != account:
         result["funding"] = method
     if kind == "expense":
@@ -280,7 +290,7 @@ def _dbs_balance(value):
 
 def _dbs_statement(pages):
     yield ["DBS"]
-    yield ["日期", "名称", "支出金额", "收入金额", "币种", "账户", "备注"]
+    yield ["日期", "名称", "支出金额", "收入金额", "币种", "账户", "备注", "对方户名"]
     current = None
     for page_no, text in enumerate(pages, 1):
         lines = text.splitlines()
@@ -332,6 +342,7 @@ def _dbs_statement(pages):
             withdrawals += max(0, -delta)
             deposits += max(0, delta)
             name = kind
+            counterparty = ""
             details = []
             for extra in lines[i + 1:]:
                 if re.match(r"\d{2}/\d{2}/\d{4} |(?:Total )?Balance .*Forward", extra):
@@ -339,13 +350,16 @@ def _dbs_statement(pages):
                 if re.fullmatch(r"[\dXx*-]{4}(?:-[\dXx*]{4}){3}", extra):
                     continue
                 if extra.startswith(("TO:", "FROM:")):
-                    name = extra.split(":", 1)[1].strip() or kind
+                    party = extra.split(":", 1)[1].strip()
+                    name = party or kind
+                    if kind != "Debit Card Transaction":
+                        counterparty = party
                 elif not details and kind == "Debit Card Transaction":
                     name = extra
                 details.append(extra)
             note = " · ".join(x for x in [kind, *details] if x != name)
             yield [date, name, amount if delta < 0 else "", amount if delta > 0 else "",
-                   currency, label, note]
+                   currency, label, note, counterparty]
         if active:
             raise ValueError(f"DBS 第 {page_no} 页缺少结转余额")
     if current is not None:
