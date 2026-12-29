@@ -1,0 +1,28 @@
+# 个人账单、账本和备份
+/data/
+/imports/
+/backups/
+/private/
+*.csv
+*.xls
+*.xlsx
+*.ofx
+*.qfx
+*.pdf
+*.zip
+*.7z
+*.eml
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# 本地配置与日志
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.log
