@@ -26,3 +26,7 @@
 *.key
 *.pem
 *.log
+.venv/
+__pycache__/
+*.shd
+*.pyc
