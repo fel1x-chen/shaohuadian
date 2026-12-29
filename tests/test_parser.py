@@ -104,6 +104,46 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((third["ref"], third["originalRef"]), ("0003", "0002"))
 
     @patch("parser.pdfplumber.open")
+    def test_dbs_consolidated_pdf(self, open_pdf):
+        header = """My Account Account No. 000-000000-1
+Date Description Withdrawal (-) Deposit (+) Balance"""
+        pages = [
+            "Consolidated Statement\nPDS_MMCON_TEST",
+            header + """
+Balance Brought Forward SGD 5.00
+04/02/2026 Debit Card Transaction 7.50 2.50-
+EXAMPLE CAFE
+1234-XXXX-XXXX-5678
+Balance Carried Forward SGD 2.50-""",
+            header + """
+Balance Brought Forward SGD 2.50-
+05/02/2026 Advice FAST Payment / Receipt 1,000.00 997.50
+FROM: EXAMPLE
+06/02/2026 Interest Earned 0.10 997.60
+28/02/2026 997.60
+Total Balance Carried Forward in SGD: 7.50 1,000.10 997.60""",
+            "Information and notices",
+        ]
+        with open_pdf() as document:
+            document.pages = [Mock(extract_text=Mock(return_value=page)) for page in pages]
+        parsed = parse_file("statement.pdf", b"pdf")
+        self.assertEqual((parsed["source"], parsed["errors"]), ("DBS", []))
+        debit, deposit, interest = parsed["rows"]
+        self.assertEqual((debit["name"], debit["kind"], debit["date"], debit["currency"], debit["amount"]),
+                         ("EXAMPLE CAFE", "expense", "2026-02-04", "SGD", 750))
+        self.assertNotIn("XXXX", debit["note"])
+        self.assertEqual((deposit["name"], deposit["kind"], deposit["amount"]), ("EXAMPLE", "income", 100000))
+        self.assertEqual((interest["name"], interest["amount"]), ("Interest Earned", 10))
+        for old, new, message in [
+                ("Forward SGD 2.50-", "Forward SGD 2.51-", "期初余额"),
+                ("0.10 997.60", "0.20 997.60", "金额与余额"),
+                ("1,000.10 997.60", "1,000.20 997.60", "收付合计")]:
+            with self.subTest(message):
+                document.pages[2].extract_text.return_value = pages[2].replace(old, new)
+                with self.assertRaisesRegex(ValueError, message):
+                    parse_file("statement.pdf", b"pdf")
+
+    @patch("parser.pdfplumber.open")
     def test_plain_pdf_never_splits_decimal_at_column_boundary(self, open_pdf):
         with open_pdf() as document:
             page = Mock(page_number=1)

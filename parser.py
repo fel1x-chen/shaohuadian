@@ -287,7 +287,90 @@ def _csv(data):
     raise ValueError("未识别 CSV 表头，需要日期、名称和金额或借贷两列")
 
 
+def _dbs_balance(value):
+    # DBS 在透支余额右边标负号。
+    return -_cents(value[:-1]) if value.endswith("-") else _cents(value)
+
+
+def _dbs_statement(pages):
+    yield ["DBS"]
+    yield ["日期", "名称", "支出金额", "收入金额", "币种", "账户", "备注"]
+    current = None
+    for page_no, text in enumerate(pages, 1):
+        lines = text.splitlines()
+        if "Date Description Withdrawal (-) Deposit (+) Balance" not in lines:
+            continue
+        account = re.search(r"Account No\.\s*([\d-]+)", text)
+        if not account:
+            raise ValueError(f"DBS 第 {page_no} 页缺少账户信息")
+        label = "DBS(" + account[1].replace("-", "")[-4:] + ")"
+        active = False
+        for i, line in enumerate(lines):
+            if line.startswith("Balance Brought Forward "):
+                currency, opening = line.split()[-2:]
+                start = _dbs_balance(opening)
+                if current is None:
+                    current = (label, currency)
+                    balance, withdrawals, deposits = start, 0, 0
+                if current != (label, currency) or balance != start:
+                    raise ValueError(f"DBS 第 {page_no} 页期初余额与上页不符")
+                active = True
+                continue
+            if not active:
+                continue
+            if line.startswith(("Balance Carried Forward ", "Total Balance Carried Forward ")):
+                parts = line.split()
+                if balance != _dbs_balance(parts[-1]):
+                    raise ValueError(f"DBS 第 {page_no} 页期末余额不符")
+                if line.startswith("Total "):
+                    if (withdrawals, deposits) != (_cents(parts[-3]), _cents(parts[-2])):
+                        raise ValueError(f"DBS 第 {page_no} 页收付合计不符")
+                    current = None
+                active = False
+                continue
+            if not re.match(r"^\d{2}/\d{2}/\d{4} ", line):
+                continue
+            date, body = line.split(" ", 1)
+            if " " not in body and _dbs_balance(body) == balance:
+                continue  # 月末仅列日期和不变的余额
+            fields = body.rsplit(" ", 2)
+            if len(fields) != 3:
+                raise ValueError(f"DBS 第 {page_no} 页第 {i + 1} 行缺少金额")
+            kind, amount, closing = fields
+            end = _dbs_balance(closing)
+            # 纯文本丢失了空白借贷列，按余额增减确定方向，再核对交易金额。
+            delta = end - balance
+            if not delta or abs(delta) != _cents(amount):
+                raise ValueError(f"DBS 第 {page_no} 页第 {i + 1} 行金额与余额变化不符")
+            balance = end
+            withdrawals += max(0, -delta)
+            deposits += max(0, delta)
+            name = kind
+            details = []
+            for extra in lines[i + 1:]:
+                if re.match(r"\d{2}/\d{2}/\d{4} |(?:Total )?Balance .*Forward", extra):
+                    break
+                if re.fullmatch(r"[\dXx*-]{4}(?:-[\dXx*]{4}){3}", extra):
+                    continue
+                if extra.startswith(("TO:", "FROM:")):
+                    name = extra.split(":", 1)[1].strip() or kind
+                elif not details and kind == "Debit Card Transaction":
+                    name = extra
+                details.append(extra)
+            note = " · ".join(x for x in [kind, *details] if x != name)
+            yield [date, name, amount if delta < 0 else "", amount if delta > 0 else "",
+                   currency, label, note]
+        if active:
+            raise ValueError(f"DBS 第 {page_no} 页缺少结转余额")
+    if current is not None:
+        raise ValueError("DBS 结单缺少收付合计，请选择包含所有明细页的文件")
+
+
 def _pdf(doc):
+    first_page = doc.pages[0].extract_text() if doc.pages else ""
+    if "Consolidated Statement" in first_page and "PDS_MMCON_" in first_page:
+        yield "DBS", _dbs_statement(page.extract_text() for page in doc.pages)
+        return
     # 优先提取带网格的表格，纯文本的等宽对账单按各字段的横向位置对齐。
     bank = ""
     for page in doc.pages:
