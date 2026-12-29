@@ -21,10 +21,44 @@ export function isCredit(name,accounts){
   return (accounts.find(a=>a.name===key)?.type??(credits.some(x=>key.includes(x))?'credit':'cash'))==='credit'
 }
 export const needsReview = t=>!t.mirrorId&&!t.reviewed&&!!(t.candidateId||(['refund','collection'].includes(t.kind)&&!t.targetId))
+const aliases={
+  餐饮美食:'餐饮',美食:'餐饮',美食餐饮:'餐饮',交通出行:'交通',医疗健康:'医疗',教育培训:'教育',
+  文化休闲:'娱乐',休闲娱乐:'娱乐',日用百货:'购物',服饰装扮:'购物',数码电器:'购物',住房物业:'居住'
+}
+const rules=[
+  ['通讯',/话费|通讯|通信|电信|联通|宽带|流量套餐|手机套餐|singtel/i],
+  ['交通',/停车|泊车|打车|租车|出行|地铁|公交|加油站|滴滴|铁路|车票|共享单车|骑行|交通(?!银行)|\b(mrt|transit|taxi|grabcar|gojek|simplygo)\b/i],
+  ['生活服务',/充电宝|洗衣|快递|顺丰速运|打印|文印/],
+  ['酒店旅游',/酒店|住宿|民宿|宾馆|机票|航空公司|\bhotel\b/i],
+  ['居住',/住房|居住|房租|水电|水费|电费|物业|燃气|\brent\b/i],
+  ['医疗',/医院|医疗|诊所|药房|药店|门诊|挂号|\b(clinic|hospital|pharmacy)\b/i],
+  ['教育',/教育|学费|书店|课程|图书|tuition/i],
+  ['娱乐',/娱乐|电影|影城|游戏|音乐|桌游|剧本杀|酒吧|酒馆|netflix|spotify/i],
+  ['餐饮',/餐[饮厅馆费]|[聚用点快早午晚西中]餐|美食|外卖|食堂|饭馆|饭店|小吃|咖啡|火锅|烧烤|烤肉|烤鸭|烤翅|炒饭|小炒|菜馆|面馆|拌面|拉面|牛肉面|米线|米粉|螺蛳粉|麻辣烫|饺子|水饺|包子|炸鸡|汉堡|披萨|寿司|蛋糕|面包店/],
+  ['餐饮',/奶茶|茶饮|茶馆|茶楼|茶百道|霸王茶姬|喜茶|蜜雪冰城|茉莉奶白|星巴克|麦当劳|肯德基/],
+  ['餐饮',/grabfood|foodpanda|mcdonald|\b(food|coffee|restaurant|cafe|starbucks|kfc|noodles?|bakery|burger|pizza|sushi|kopitiam)\b/i],
+  ['购物',/购物|超市|淘宝|京东|拼多多|服饰|百货|便利店|便利商店|便利连锁|商城|小卖部|零食|生鲜|罗森|售货机|贩卖机|shopee|fairprice|supermarket|7-eleven/i],
+  ['转账红包',/微信转账|转账备注|微信红包|微信群红包|普通红包|拼手气红包/]
+]
+function categoryOf(t){
+  const c=t.category
+  if(t.reviewed||t.source==='手记')return c||'其他'
+  if(t.kind==='fee')return '费用'
+  if(Object.hasOwn(aliases,c))return aliases[c]
+  if(c&&c!=='/'&&c!=='其他')return c
+  const text=t.name+' '+(t.note||'')
+  if(t.kind==='income'&&/工资|薪资|salary|payroll/i.test(text))return '工资'
+  if(spending(t)||t.kind==='pending'){
+    for(const [category,pattern] of rules)if(pattern.test(text))return category
+  }
+  return '其他'
+}
 export function ledger(book){
-  const active=book.transactions.filter(t=>!t.mirrorId&&t.kind!=='ignore')
-  const entries=new Map(active.map(t=>[t.id,{...t,refunds:0,collected:0}]))
-  for(const row of book.transactions){
+  // 只在账本视图归类，保留导入时的原始分类。
+  const transactions=book.transactions.map(t=>({...t,category:categoryOf(t),refunds:0,collected:0}))
+  const active=transactions.filter(t=>!t.mirrorId&&t.kind!=='ignore')
+  const entries=new Map(active.map(t=>[t.id,t]))
+  for(const row of transactions){
     const e=entries.get(row.mirrorId)
     if(e?.kind==='repayment'&&!e.funding&&!isCredit(row.account,book.accounts))e.funding=row.account
   }
@@ -49,7 +83,7 @@ export function ledger(book){
     t.outflow=t.kind==='repayment'||(!t.credit&&['expense','fee'].includes(t.kind))?t.amount:0
     t.debt=t.credit?(['expense','fee'].includes(t.kind)?t.amount:['refund','repayment'].includes(t.kind)?-t.amount:0):0
   }
-  return {entries,shares}
+  return {entries,shares,transactions}
 }
 export function exchange(amount,entry,unit,rate){
   if(unit===entry.currency||!amount)return amount

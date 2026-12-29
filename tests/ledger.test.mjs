@@ -7,6 +7,27 @@ const cny={unit:'CNY'}
 const paid={id:'p',date:jan[1],name:'聚餐',kind:'expense',currency:'CNY',category:'餐饮',amount:48000,account:'建设银行'}
 function book(...entries){return {transactions:entries,accounts:[]}}
 
+test('equivalent category names share one total, keeping raw records and manual choices',()=>{
+  const b=book({...paid,category:'餐饮美食',source:'支付宝',refunded:3000},
+    {...paid,id:'q',category:'美食'}, {...paid,id:'r',category:'其他',source:'微信'},
+    {...paid,id:'s',category:'其他',reviewed:true}, {...paid,id:'t',category:'聚会',source:'手记'})
+  const original=structuredClone(b)
+  const data=ledger(b)
+  assert.deepEqual(data.transactions.map(t=>t.category),['餐饮','餐饮','餐饮','其他','聚会'])
+  assert.deepEqual({...summary(data,jan,cny).groups},{餐饮:141000,其他:48000,聚会:48000})
+  assert.deepEqual(b,original)
+})
+test('a platform alone does not identify a purchase',()=>{
+  for(const [name,note,category] of [
+    ['美团','订单','其他'],['美团','酒店预订','酒店旅游'],['美团','烧烤','餐饮'],
+    ['美团','充电宝','生活服务'],['商场','停车费','交通'],['手机套餐','','通讯'],
+    ['Grab','','其他'],['GRABFOOD','','餐饮'],['BUS/MRT','','交通'],['7-ELEVEN','','购物']
+  ]){
+    const data=ledger(book({...paid,name,note,category:''}))
+    assert.equal(data.entries.get('p').category,category)
+  }
+})
+
 test('late AA payments settle the receivable without changing spend or creating income',()=>{
   const shared={...paid,share:12000}
   const returned={...paid,id:'r',targetId:'p',kind:'collection',amount:24000}

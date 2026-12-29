@@ -35,9 +35,9 @@ let filter={q:'',kind:'',category:'',account:'',limit:50}
 const uid=()=>crypto.randomUUID()
 const unique=xs=>[...new Set(xs.filter(Boolean))]
 const sortByDate=(a,b)=>(b.date+(b.time||'')).localeCompare(a.date+(a.time||''))
-const pendingReview=()=>book.transactions.filter(needsReview)
+const pendingReview=()=>data.transactions.filter(needsReview)
 const accountNames=()=>unique([...accounts.map(a=>a.name),...credits,'微信余额','支付宝余额','现金','中国银行','建设银行','DBS','中行新加坡'])
-const cats=()=>unique(['餐饮','购物','交通','居住','娱乐','医疗','教育','通讯','工资','费用','其他',...book.transactions.map(t=>t.category)])
+const cats=()=>unique(['餐饮','购物','交通','居住','娱乐','医疗','教育','通讯','工资','费用','其他',...data.transactions.map(t=>t.category)])
 const currencyOptions=()=>unique(['CNY','SGD','USD',...book.transactions.map(t=>t.currency),...book.accounts.map(t=>t.currency)])
 const empty=(text,k='list')=>`<div class="empty">${badge(k)}${text}</div>`
 const segments=(action,choices,key)=>`<div class="segments">${Object.entries(choices).map(([v,t])=>btn(action,t,key===v?'on':'','',v)).join('')}</div>`
@@ -149,12 +149,16 @@ function chart(s){
 
 
 const labelMap={'餐饮':['meal','alt'],'购物':['bag','purple'],'工资':['coins',''],'交通':['travel','blue'],'居住':['home2','alt'],'教育':['book','blue']}
+function reviewReason(t){
+  const receipt=kind=>kind==='collection'||kind==='refund'
+  return receipt(t.kind)&&!receipt(data.entries.get(t.candidateId)?.kind)?types[t.kind]+'待关联':'疑似重复'
+}
 function item(t,showCash=false){
   const cashView=showCash&&(t.inflow||t.outflow), gross=t.amount
   const amount=cashView?t.inflow||t.outflow:spending(t)?t.cost:gross
   const positive=cashView?t.inflow:t.income
   const prefix=positive?'+':cashView||spending(t)&&amount?'−':''
-  const note=t.mirrorId?'已合并':needsReview(t)?'待确认':t.kind==='pending'?'预计待扣':t.kind==='payable'?'待付':t.due?'待收 '+money(t.due,t.currency):t.share!=null?'AA 已结清':t.returned?'已退 '+money(t.returned,t.currency):t.kind!=='expense'?types[t.kind]:''
+  const note=t.mirrorId?'已合并':needsReview(t)?reviewReason(t):t.kind==='pending'?'预计待扣':t.kind==='payable'?'待付':t.due?'待收 '+money(t.due,t.currency):t.share!=null?'AA 已结清':t.returned?'已退 '+money(t.returned,t.currency):t.kind!=='expense'?types[t.kind]:''
   return `<button class="item" data-act="edit" data-val="${esc(t.id)}">${badge(...(Object.hasOwn(labelMap,t.category)?labelMap[t.category]:[t.kind==='expense'?'bag':'arrow','']))}
   <span class="grow"><b class="clip">${esc(t.name)}</b><small class="clip">${esc((cashView?t.cashDate:t.date)?.slice(5))} · ${esc(t.category)} · ${esc(t.account||t.source)}</small></span>
   <span class="right"><span class="money ${positive?'positive':''}">${prefix}${money(amount,t.currency)}</span>${note?`<small class="${needsReview(t)?'danger':''}">${note}</small>`:''}</span></button>`
@@ -183,10 +187,17 @@ function list(){
 }
 function results(){
   const all=filter.kind==='review'||filter.kind==='due'
-  let rows=all?filter.kind==='review'?pendingReview():data.shares:flow==='raw'?book.transactions.filter(t=>t.date>=period[0]&&t.date<=period[1]):flow?summaryNow.flowRows:summaryNow.rows
+  let rows=all?filter.kind==='review'?pendingReview():data.shares:flow==='raw'?data.transactions.filter(t=>t.date>=period[0]&&t.date<=period[1]):flow?summaryNow.flowRows:summaryNow.rows
   rows=rows.filter(t=>(all||!filter.kind||t.kind===filter.kind)&&(!filter.account||filter.account===t.account||filter.account===t.key)&&(!filter.category||t.category===filter.category)&&[t.name,t.ref,t.note,t.source,t.date,t.amount/100].join(' ').toLowerCase().includes(filter.q.toLowerCase())).sort(flow===true&&!all?(a,b)=>b.cashDate.localeCompare(a.cashDate):sortByDate)
   const spend=rows.filter(t=>t.cost)
-  return `<div class="muted between wrap"><small>${all?'跨账期 · ':''}共 ${rows.length} 笔</small><small>${!flow&&spend.length?'开销 '+grouped(spend,'cost'):''}</small></div>${rows.slice(0,filter.limit).map(t=>item(data.entries.get(t.id)??t,flow===true&&!all)).join('')||empty('找不到符合条件的记录')}${rows.length>filter.limit?btn('more','查看更多','fill'):''}`
+  const reasons=new Map()
+  if(filter.kind==='review')for(const t of rows){
+    const label=reviewReason(t)
+    reasons.set(label,(reasons.get(label)||0)+1)
+  }
+  return `<div class="muted between wrap"><small>${all?'跨账期 · ':''}共 ${rows.length} 笔</small><small>${!flow&&spend.length?'开销 '+grouped(spend,'cost'):''}</small></div>
+  ${reasons.size?`<small>${[...reasons].map(([label,n])=>label+' '+n+' 笔').join(' · ')}</small>`:''}
+  ${rows.slice(0,filter.limit).map(t=>item(t,flow===true&&!all)).join('')||empty('找不到符合条件的记录')}${rows.length>filter.limit?btn('more','查看更多','fill'):''}`
 }
 function wallet(){
   const cash=accounts.filter(a=>a.type==='cash'),credit=accounts.filter(a=>a.type==='credit')
@@ -279,6 +290,7 @@ function settings(){
   ${btn('csv','导出全部明细 CSV','secondary','down')}${demo?'':btn('backup','加密备份','primary','shield')+btn('restore','从备份恢复','secondary','upload')}
   <small>CSV 适合查看，恢复账本请使用加密备份。请自行保管备份密码。</small></section></div>
   <section class="panel stack tight">${head('统计说明')}<p>实际开销按消费日统计，扣除已确认的退款和其他人承担的部分。还款本金、本人转账及 AA 回款不计收入或开销。</p>
+  <p>消费分类优先使用你手动设置的分类。导入时合并账单里的同义分类，缺少分类时按商户和商品描述识别，无法判断的保留在「其他」。</p>
   <p>资金流水只汇总已知现金、银行卡存款和钱包的实际进出。仅有原订单退款状态时，不会猜测退款到账日期。</p>
   <p>信用额度与余额以手动核对为准。估算余额只使用核对日之后已记录的变动。建议定期用对账单确认。</p>
   <small>${authenticated?'账本由当前私人服务器保存。':'账本保存在这台电脑上。'}导入原文件不长期保留。</small></section></div>`
@@ -297,7 +309,7 @@ function ask(title,message,action,next){
   show(title,`<p>${message}</p>`,'confirm',action)
 }
 function edit(id='',kind='expense',parent=null){
-  const old=book.transactions.find(t=>t.id===id)
+  const old=data.transactions.find(t=>t.id===id)
   const t=old||{name:parent?(kind==='refund'?'退款 · ':'AA · ')+parent.name:'',date:today(),currency:parent?.currency||book.settings.unit,account:kind==='refund'?parent.account:kind==='collection'?'微信余额':'',kind,category:parent?.category||'',targetId:parent?.id}
   const e=data.entries.get(id)
   const children=book.transactions.filter(r=>id&&(r.targetId===id||r.mirrorId===id))
@@ -415,7 +427,7 @@ function csv(template){
   const rows=[['日期','名称','金额','类型','账户','币种','分类','交易单号','原交易单号','备注']]
   if(!template){
     rows[0].push('来源','实际开销','已合并','本人份额','记录编号','关联编号')
-    for(const t of book.transactions)rows.push([t.date,t.name,t.amount/100,types[t.kind],t.account,t.currency,t.category,t.ref,t.originalRef,t.note,t.source,(data.entries.get(t.id)?.cost||0)/100,t.mirrorId?'是':'否',t.share==null?'':t.share/100,t.id,t.mirrorId||t.targetId])
+    for(const t of data.transactions)rows.push([t.date,t.name,t.amount/100,types[t.kind],t.account,t.currency,t.category,t.ref,t.originalRef,t.note,t.source,(t.cost||0)/100,t.mirrorId?'是':'否',t.share==null?'':t.share/100,t.id,t.mirrorId||t.targetId])
   }
   const quote=x=>'"'+String(x??'').replace(/^\s*[=+@-]/,"'$&").replaceAll('"','""')+'"'
   saveFile(template?'少花点-导入模板.csv':'少花点-'+today()+'.csv',new Blob(['\ufeff'+rows.map(r=>r.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}))
@@ -452,7 +464,7 @@ function move(n){
   render()
 }
 async function action(key,val){
-  const raw=()=>book.transactions.find(t=>t.id===val)
+  const raw=()=>data.transactions.find(t=>t.id===val)
   switch(key){
     case 'go':if(val==='home'&&flow==='raw')flow=false;go(val);break
     case 'new':edit();break

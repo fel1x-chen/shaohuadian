@@ -51,17 +51,6 @@ SOURCES = {
     "花呗": r"花呗",
 }
 LOANS = ("花呗", "京东白条", "抖音月付")
-CATEGORIES = {
-    "工资": "工资|薪资|salary|payroll",
-    "餐饮": "餐|饮|咖啡|外卖|火锅|奶茶|星巴克|food|coffee|restaurant|mcdonald",
-    "交通": "交通|打车|出行|地铁|公交|加油|滴滴|铁路|车票|mrt|grab|transit",
-    "居住": "住房|居住|房租|水电|物业|燃气|rent",
-    "医疗": "医|健康|药房|药店|clinic",
-    "教育": "教育|学费|书店|课程|tuition",
-    "通讯": "话费|通讯|通信|电信|联通|宽带|singtel",
-    "娱乐": "娱乐|电影|游戏|音乐|netflix|spotify",
-    "购物": "购物|超市|淘宝|京东|拼多多|服饰|百货|便利店|商城|shopee|fairprice",
-}
 CURRENCIES = {"人民币": "CNY", "人民币元": "CNY", "RMB": "CNY", "元": "CNY", "¥": "CNY", "￥": "CNY",
               "新加坡元": "SGD", "新元": "SGD", "新币": "SGD", "新加坡币": "SGD", "S$": "SGD",
               "美元": "USD", "港币": "HKD", "欧元": "EUR"}
@@ -249,11 +238,8 @@ def _row(raw, columns, source, default_currency, line):
         account = source
     elif account.startswith(LOANS) and "+" not in account:
         account = next(x for x in LOANS if account.startswith(x))
-    category = fields["category"]
-    if not category or category in ("/", "其他"):
-        category = next((label for label, pattern in CATEGORIES.items() if re.search(pattern, description, re.I)), "其他")
     result = dict(date=day, time=clock, amount=abs(amount), currency=currency, kind=kind, name=name,
-                  category="费用" if kind == "fee" else category, account=account, ref=fields["ref"],
+                  category=fields["category"], account=account, ref=fields["ref"],
                   originalRef=fields["originalRef"], line=line,
                   note=" · ".join(dict.fromkeys(s for s in note if s and s not in (name, "/"))))
     if kind == "repayment" and method and method != account:
