@@ -1,6 +1,6 @@
 # 账单来源和导入要求
 
-本人从各平台导出文件，在「少花点」一次选择多份账单。本人只需在第一次导入时确认账户，并在后续处理不确定的关联。加密文件可先自行解压。首版无需授权邮箱、监控文件夹或连接网银。
+本人从各平台导出文件，在「少花点」一次选择多份账单。首次导入时确认账户，后续只处理不确定的关联和文件未提供的信息。加密文件可先自行解压。首版无需授权邮箱、监控文件夹或连接网银。
 
 [微信支付交易账单接口](https://pay.wechatpay.cn/doc/v3/merchant/4013071227)面向商户号。[支付宝开发者文章](https://aipay.alipay.com/article/3000)也说明了商户对账与个人账单的权限区别。个人账本以本人提供的文件为准。
 
@@ -12,13 +12,22 @@
 | --- | --- | --- |
 | 微信支付 | [个人对账 XLSX 导出步骤](https://help.icostapp.com/guide/import/wechat.html) | 交易单号、付款方式、退款状态、群收款。确认群收款明细与汇总是否同时出现。 |
 | 支付宝 | [个人对账文件导出步骤](https://help.icostapp.com/guide/import/alibao.html) | 识别实际文件格式、编码、交易号、收支方向、退款和支付渠道。保留不计收支的还款等记录。 |
-| 花呗 | 支付宝付款方式与[花呗账单查询](https://cschannel.alipay.com/mobile/helpDetail.htm?help_id=201602676989) | 区分消费、退款抵扣、本金和费用。无完整分期明细时补录费用、核对欠款，不假定有独立的批量导出接口。 |
+| 花呗 | 支付宝付款方式、[花呗账单查询](https://cschannel.alipay.com/mobile/helpDetail.htm?help_id=201602676989)和[额度说明第四条](https://render.alipay.com/p/f/platform/index.html?bizScenario=ch_alipay_chs) | 区分未入账、已出账、全部待还和本期应还。核对总额度、可用额度、临时额度及冻结。 |
+| 抖音月付 | 月付消费与还款明细，参见[抖音电商分期说明](https://school.jinritemai.com/doudian/web/articlev0/aJ2jZeDmiXP7) | 识别月付订单、跨月还款、每期本金和费用，区别普通抖音支付。 |
+| 京东白条 | 白条账单和[退款明细](https://help.jd.com/user/issue/201-4365.html) | 关联原订单、[分期](https://help.jd.com/user/issue/201-4364.html)、还款和[实际退款去向](https://help.jd.com/user/issue/201-4366.html)。 |
+| 按单先用后付 | 订单详情与最终支付流水，参见[微信支付分电商场景](https://pay.wechatpay.cn/static/solution/solution_detail_ecommerce.shtml) | 区分[订单完结与实际扣款](https://pay.wechatpay.cn/doc/v3/merchant/4012587200)，处理扣款失败和跨月结算。 |
 | 中国银行内地 | [个人网银交易明细](https://www.boc.cn/ebanking/bocnet_pb/pb1/201002/t20100225_991291.html)或[手机银行借记卡 PDF](https://www.boc.cn/aboutboc/bi1/202105/t20210512_19387144.html) | 核对交易币种、收付、余额和支付平台扣款。 |
 | 中国建设银行 | [手机银行明细申请](https://www.ccb.com/chn/2021-05/12/article_2021082106160515199.shtml)，可申请[活期账户电子明细](https://www.ccb.com/cn/ccbtoday/ccbpaper/20201104_1604480728.html) | 活期与信用卡分开验证，文件格式以个人账户导出结果为准。 |
 | DBS 新加坡 | [digibank 电子结单 PDF](https://www.dbs.com.sg/personal/support/bank-statements-viewing-estatements.html) | 核对多页明细、跨行摘要、借贷方向、币种和期末余额。 |
 | 中国银行新加坡 | [个人网银或手机银行电子结单 PDF](https://www.bankofchina.com/sg/cn/custserv/cs4/201711/t20171110_10664012.html) | 与内地中行分开识别，同一份结单中按账户和币种分别对账。 |
 
 优先处理 CSV 和 Excel。银行只提供 PDF 时，按对应版式提取文字和表格。待样单验证后标注支持的具体格式。纯扫描件、陌生版式或字段不全时应指出原因，不能把空结果当作成功。
+
+## 信用账户缺少明细时
+
+尚未验证花呗、抖音月付和京东白条均能导出含完整额度与分期信息的个人文件。首版允许直接核对平台显示的额度、全部待还、本期剩余应还和到期日。只填需要跟踪的字段，缺失值显示为「待核对」。每次保存核对日期，旧文件不会覆盖较新的额度。
+
+首次启用时已有的欠款可作为期初负债，不计入本月消费。补齐历史订单时按核对日衔接，避免将期初欠款和同一批订单相加。只有银行卡的还款记录时，保留这笔现金流并提示补充明细，不反推商品、消费日期或剩余额度。
 
 ## 导入和对账
 
