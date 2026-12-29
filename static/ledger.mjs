@@ -85,31 +85,42 @@ export function ledger(book){
   }
   return {entries,shares,transactions}
 }
-export function exchange(amount,entry,unit,rate){
-  if(unit===entry.currency||!amount)return amount
-  if(!rate||!['SGD','CNY'].includes(entry.currency))return null
-  return Math.round(unit==='CNY'?amount*rate:amount/rate)
+export function rateFor(t,settings,quotes,day){
+  const {unit}=settings
+  if(t.currency===unit)return {factor:1}
+  const pair=t.currency==='CNY'||t.currency==='SGD'
+  const fixed=rate=>({factor:unit==='CNY'?rate:1/rate})
+  if(pair&&t.rate)return fixed(t.rate)
+  const q=quotes[day]
+  if(q?.[unit]&&q[t.currency])return {factor:q[unit]/q[t.currency],asOf:q.asOf}
+  if(pair&&settings.rate)return fixed(settings.rate)
 }
-export function summary(data,period,settings){
+export function summary(data,period,settings,quotes={}){
   const [start,end]=period,inside=d=>d>=start&&d<=end
-  const s={cost:0,income:0,inflow:0,outflow:0,missing:0,groups:Object.create(null),daily:{},rows:[],flowRows:[]}
+  const s={cost:0,income:0,inflow:0,outflow:0,missing:0,converted:0,groups:Object.create(null),daily:{},rows:[],flowRows:[]}
   for(const t of data.entries.values()){
     const inBook=inside(t.date),inFlow=inside(t.cashDate)
     if(!inBook&&!inFlow)continue
     if(inBook)s.rows.push(t)
     if(inFlow&&(t.inflow||t.outflow))s.flowRows.push(t)
-    const convert=n=>exchange(n,t,settings.unit,t.rate||settings.rate)
-    const cost=convert(t.cost)
-    if(cost===null || [t.income,t.inflow,t.outflow].some(x=>convert(x)===null)){s.missing++;continue}
-    if(inBook){
-      s.cost+=cost;s.income+=convert(t.income)
+    const accrual=inBook&&(t.cost||t.income)
+    const cash=inFlow&&(t.inflow||t.outflow)
+    const tradeRate=accrual&&rateFor(t,settings,quotes,t.date)
+    const cashRate=cash&&rateFor(t,settings,quotes,t.cashDate)
+    if((accrual&&!tradeRate)||(cash&&!cashRate))s.missing++
+    else if((accrual||cash)&&t.currency!==settings.unit)s.converted++
+    if(tradeRate){
+      const cost=Math.round(t.cost*tradeRate.factor)
+      s.cost+=cost;s.income+=Math.round(t.income*tradeRate.factor)
       if(cost){
-        const c=t.category||'其他'
-        s.groups[c]=(s.groups[c]||0)+cost
+        s.groups[t.category]=(s.groups[t.category]||0)+cost
         s.daily[t.date]=(s.daily[t.date]||0)+cost
       }
     }
-    if(inFlow){s.inflow+=convert(t.inflow);s.outflow+=convert(t.outflow)}
+    if(cashRate){
+      s.inflow+=Math.round(t.inflow*cashRate.factor)
+      s.outflow+=Math.round(t.outflow*cashRate.factor)
+    }
   }
   return s
 }

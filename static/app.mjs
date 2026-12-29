@@ -1,5 +1,5 @@
 import {preview,rollback} from './match.mjs'
-import {iso,shift,range,credits,cents,types,ledger,summary,accountsFor,spending,needsReview} from './ledger.mjs'
+import {iso,shift,range,credits,cents,types,ledger,summary,accountsFor,spending,needsReview,rateFor} from './ledger.mjs'
 const $=s=>document.querySelector(s),app=$('#app'),modal=$('#modal')
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const icons={
@@ -31,6 +31,7 @@ const today=()=>iso(new Date())
 const blank=()=>({accounts:[],transactions:[],batches:[],settings:{unit:'CNY',rate:null,budget:null}})
 let book=blank(),version,authenticated,demo=false,page='home',mode='month',anchor=today(),custom=[today().slice(0,8)+'01',today()]
 let data,accounts,summaryNow,period,queue=[],plan,flow=false,timer,saving=false
+let fx={quotes:{}}
 let filter={q:'',kind:'',category:'',account:'',limit:50}
 const uid=()=>crypto.randomUUID()
 const unique=xs=>[...new Set(xs.filter(Boolean))]
@@ -58,10 +59,22 @@ async function api(route,body,method='POST'){
   if(!res.ok)throw Error(res.headers.get('Content-Type')?.includes('json')?(await res.json()).error:'处理失败，请检查账本服务和文件大小')
   return route==='backup'?res.blob():res.json()
 }
+async function refreshRates(){
+  if(demo||!book.transactions.some(t=>t.currency!==book.settings.unit&&!t.mirrorId&&t.kind!=='ignore'))return
+  const owner=book
+  fx.loading=true
+  try{
+    const result=await api('rates')
+    if(book===owner)fx=result
+  }catch{
+    if(book===owner)fx={quotes:fx.quotes,offline:true}
+  }
+  if(book===owner&&!$('#login')&&['home','list'].includes(page))render()
+}
 async function openBook(){
   const state=await api('book')
   version=state.version;book=state.book||blank();authenticated=state.authenticated
-  demo=false;queue=[];reset();go('home')
+  demo=false;queue=[];reset();refreshRates();go('home')
 }
 function login(){
   modal.close();app.innerHTML=`<main class="full"><form id="login" class="panel stack" style="max-width:390px;margin:10vh auto">
@@ -73,7 +86,7 @@ async function save(next,message='已保存',dest=page){
   try{
     if(!demo)version=(await api('book',{version,book:next},'PUT')).version
     book=next;queue=[];plan=null;modal.close();page=dest
-    render();toast(message)
+    refreshRates();render();toast(message)
   }finally{saving=false}
 }
 function reset(){
@@ -84,7 +97,7 @@ function go(dest){
 }
 function render(){
   data=ledger(book);accounts=accountsFor(book,data);period=range(anchor,mode,custom)
-  summaryNow=summary(data,period,book.settings)
+  summaryNow=summary(data,period,book.settings,fx.quotes)
   const brand=`<img src="/logo.svg" alt="">少花点`
   app.innerHTML=`<aside><div class="brand">${brand}</div><nav class="nav">${Object.entries(pages).map(([k,v])=>btn('go',v,page===k?'active':'',k,k)).join('')}</nav>
   <div class="sidefoot muted"><div class="row">${icon('shield')}${demo?'示例模式':authenticated?'私人账本':'本机账本'}</div><small>${demo?'修改仅在本次预览生效':'手动导入 · 自主管理'}</small></div></aside>
@@ -100,7 +113,7 @@ function periodBar(){
   const title=mode==='month'?s.slice(0,4)+' 年 '+Number(s.slice(5,7))+' 月':mode==='year'?s.slice(0,4)+' 年':mode==='day'?s: (s.slice(0,4)===e.slice(0,4)?s.slice(5):s)+' 至 '+e.slice(5)
   return `<div class="period between"><div class="row">${mode!=='custom'?btn('prev','<span hidden>上一期</span>','square','left'):''}${btn('date',title,'range square')}${mode!=='custom'?btn('next','<span hidden>下一期</span>','square','right'):''}</div>
     ${segments('mode',{day:'日',week:'周',month:'月',year:'年',custom:'自选'},mode)}</div>
-    ${summaryNow.missing?`<div class="notice warn head">有 ${summaryNow.missing} 笔外币未折算，合计不完整。${btn('go','设置汇率','minor','','settings')}</div>`:''}`
+    ${summaryNow.missing?`<div class="notice warn head">${fx.loading?'正在获取历史汇率，暂有':fx.offline?'汇率更新失败，有':'有'} ${summaryNow.missing} 笔外币未计入合计。${fx.loading?'':btn('rates','重试','minor')+btn('prefs','汇率设置','minor')}</div>`:''}`
 }
 
 function upcoming(){
@@ -117,7 +130,7 @@ function home(){
   const recent=[...(flow?s.flowRows:s.rows)].sort(flow?(a,b)=>b.cashDate.localeCompare(a.cashDate):sortByDate).slice(0,6)
   const isEmpty=!book.transactions.length
   return `<div class="stack">
-  <div class="cols"><section class="hero panel"><div class="between"><span class="muted">${flow?'资金流出':'实际开销'} · ${book.settings.unit}</span>${btn('flow',flow?'实际收支':'资金流水','hero-action','arrow')}</div>
+  <div class="cols"><section class="hero panel"><div class="between"><span class="muted">${flow?'资金流出':'实际开销'} · ${book.settings.unit}${s.converted?` <small>· 已折算 ${s.converted} 笔</small>`:''}</span>${btn('flow',flow?'实际收支':'资金流水','hero-action','arrow')}</div>
   <div class="big">${money(flow?s.outflow:s.cost)}</div><div class="under"><div><small>${flow?'资金流入':'收入'}</small><strong>${money(flow?s.inflow:s.income)}</strong></div><div><small>${flow?'净现金流':'结余'}</small><strong>${money(flow?s.inflow-s.outflow:s.income-s.cost)}</strong></div></div></section>
   <section class="panel summarybox"><div><div class="between"><h3>${budget?'本月预算':'支出概况'}</h3>${btn('prefs',budget?'调整预算':'设置预算','minor','edit')}</div>
   ${budget?`<div class="stat">${money(budget-s.cost)}</div>${track(100*s.cost/budget,s.cost>budget?'#bd7156':'#699963')}<small>${s.cost>budget?'已超支':'剩余'} · 总预算 ${money(budget)}</small>`:`<div class="stat">${s.rows.filter(t=>t.cost>0).length} <small>笔消费</small></div><small>按个人实际承担金额统计</small>`}</div>
@@ -308,6 +321,13 @@ function ask(title,message,action,next){
   confirmed=next
   show(title,`<p>${message}</p>`,'confirm',action)
 }
+function conversion(t,day,amount,label){
+  if(!amount||t.currency===book.settings.unit)return ''
+  const rate=rateFor(t,book.settings,fx.quotes,day)
+  if(!rate)return ''
+  const source=rate.asOf?'欧洲央行 '+rate.asOf:'手动汇率'
+  return `<div><small>${label}约 ${money(Math.round(amount*rate.factor))} · 1 ${esc(t.currency)} ≈ ${rate.factor.toFixed(5)} ${esc(book.settings.unit)} · ${esc(source)}</small></div>`
+}
 function edit(id='',kind='expense',parent=null){
   const old=data.transactions.find(t=>t.id===id)
   const t=old||{name:parent?(kind==='refund'?'退款 · ':'AA · ')+parent.name:'',date:today(),currency:parent?.currency||book.settings.unit,account:kind==='refund'?parent.account:kind==='collection'?'微信余额':'',kind,category:parent?.category||'',targetId:parent?.id}
@@ -315,6 +335,8 @@ function edit(id='',kind='expense',parent=null){
   const children=book.transactions.filter(r=>id&&(r.targetId===id||r.mirrorId===id))
   const info=old?`<div class="faint"><div class="row wrap"><b>${esc(t.source)}</b><small>${esc(t.date)} ${esc(t.time)}</small>
     ${e&&spending(e)?`<span class="tag">开销 ${money(e.cost,e.currency)} · 待收 ${money(e.due,e.currency)}</span>`:''}</div>
+    ${e?conversion(e,e.date,e.cost||e.income,e.cost?'开销':'收入'):''}
+    ${e&&(e.cashDate!==e.date||!(e.cost||e.income))?conversion(e,e.cashDate,e.inflow||e.outflow,e.inflow?'流入':'流出'):''}
     ${t.ref?`<small class="clip">单号 ${esc(t.ref)}</small>`:''}
     ${e?.returned?`<small>累计退款 ${money(e.returned,e.currency)}</small>`:''}
     ${t.kind==='payable'?btn('settle','确认扣款','minor','tick',id):''}
@@ -375,7 +397,7 @@ function submitEntry(f){
     const others=next.transactions.filter(r=>r.id!==t.id&&r.targetId===target.id&&r.kind===f.kind&&!r.mirrorId).reduce((n,r)=>n+r.amount,0)
     if(others+amount>target.amount)throw Error('累计金额已超出原消费，请检查关联记录')
   }
-  Object.assign(t,{name:f.name.trim(),date:f.date,paidDate:f.paidDate||'',category:f.category.trim()||'其他',account:f.account.trim()||'现金',kind:f.kind,currency:f.currency,amount,share:s,note:f.note.trim(),reviewed:true,rate:t.rate||book.settings.rate})
+  Object.assign(t,{name:f.name.trim(),date:f.date,paidDate:f.paidDate||'',category:f.category.trim()||'其他',account:f.account.trim()||'现金',kind:f.kind,currency:f.currency,amount,share:s,note:f.note.trim(),reviewed:true})
   delete t.targetId;delete t.candidateId;delete t.mirrorId
   if(f.kind==='repayment')t.funding=f.funding.trim()
   else delete t.funding
@@ -414,8 +436,9 @@ function prefs(){
   const s=book.settings
   show('预算与汇率',`${select('unit','统计币种',{CNY:'人民币 CNY',SGD:'新加坡元 SGD'},s.unit)}
   ${amountField('budget','每月预算（按统计币种填写）',s.budget)}
-  ${field('rate','1 新加坡元折合人民币',s.rate,'step="0.000001" min="0.000001" placeholder="按实际汇率填写"','number')}
-  <small>按输入的参考汇率汇总 CNY 和 SGD，首次设置会补齐暂无汇率的记录。之后修改只影响新增记录。其他币种按原币显示。</small>`,'preferences')
+  <small>自动使用欧洲央行历史参考汇率。收支按交易日、流水按收付日折算。当天未公布时取此前最近的报价。点开外币明细可查看汇率。</small>
+  ${field('rate','缺少报价时，1 新元折合人民币（可选）',s.rate,'step="0.000001" min="0.000001" placeholder="自动查询，无需填写"','number')}
+  <small>已单独保存的手动汇率优先。只下载公开汇率表，账单不会发给汇率服务。</small>`,'preferences')
 }
 function chooseDate(){
   show('选择日期',mode==='custom'?field('start','开始日期',period[0],'required','date')+field('end','结束日期',period[1],'required','date'):field('date','跳转至所在周期',anchor,'required','date'),'dateForm','确定',btn('today','今天','minor'))
@@ -491,6 +514,7 @@ async function action(key,val){
       break
     }
     case 'prefs':prefs();break
+    case 'rates':refreshRates();render();break
     case 'prev':move(-1);break
     case 'next':move(1);break
     case 'mode':if(val==='custom'){chooseCustom();break}mode=val;render();break
@@ -525,8 +549,7 @@ async function action(key,val){
     case 'discard':queue=[];plan=null;render();break
     case 'commit':{
       if(!plan?.batchId)break
-      const {book:next,batchId,added,review}=plan
-      for(const t of next.transactions)if(t.batchId===batchId)t.rate=book.settings.rate
+      const {book:next,added,review}=plan
       reset()
       const latest=next.transactions.map(r=>r.date).sort().at(-1)
       if(latest)anchor=latest
@@ -570,7 +593,6 @@ async function submit(form){
     case 'preferences':{
       const next=structuredClone(book)
       next.settings={unit:f.unit,budget:cents(f.budget)||null,rate:Number(f.rate)||null}
-      if(next.settings.rate)for(const t of next.transactions)t.rate||=next.settings.rate
       return save(next)
     }
     case 'backup':

@@ -67,6 +67,26 @@ test('unsupported currency stays out of totals, recorded SGD rate survives chang
   assert.equal(s.missing,1)
   assert.equal(s.cost,5300)
 })
+test('foreign spending uses purchase date, cash uses settlement date, with independent missing rates',()=>{
+  const data=ledger(book({...paid,currency:'SGD',paidDate:feb[0],refunded:8000}))
+  const rates={[jan[1]]:{CNY:7.5,SGD:1.5},[feb[0]]:{CNY:7.8,SGD:1.5}}
+  const a=summary(data,jan,cny,rates),b=summary(data,feb,cny,rates)
+  assert.deepEqual([a.cost,a.groups.餐饮,a.daily[jan[1]],a.outflow,a.missing],[200000,200000,200000,0,0])
+  assert.deepEqual([b.outflow,b.cost,b.missing],[249600,0,0])
+  delete rates[feb[0]]
+  const both=summary(data,[jan[0],feb[1]],cny,rates)
+  assert.deepEqual([both.cost,both.outflow,both.missing],[200000,0,1])
+  assert.equal(summary(data,jan,cny,rates).missing,0)
+})
+test('automatic cross rates support either base currency and respect existing fixed rates',()=>{
+  const rates={[jan[1]]:{CNY:7.5,SGD:1.5,USD:1.25}}
+  const data=ledger(book({...paid,amount:1000},{...paid,id:'u',amount:1000,currency:'USD',kind:'income'},
+    {...paid,id:'s',amount:1000,currency:'SGD',rate:5.3}))
+  const rmb=summary(data,jan,{unit:'CNY',rate:5.2},rates)
+  const sgd=summary(data,jan,{unit:'SGD',rate:5.2},rates)
+  assert.deepEqual([rmb.cost,rmb.income,rmb.missing],[6300,6000,0])
+  assert.deepEqual([sgd.cost,sgd.income,sgd.converted],[1200,1200,2])
+})
 test('week starts on Monday and periods can span leap days and year boundaries',()=>{
   assert.deepEqual(range('2026-01-01','week'),['2025-12-29','2026-01-04'])
   assert.deepEqual(range('2024-02-02','month'),['2024-02-01','2024-02-29'])

@@ -3,8 +3,10 @@ import os
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from app import create_app
+from rates import ECB_URL
 
 
 WRITE = {"X-SHD": "1"}
@@ -60,6 +62,34 @@ class AppTest(unittest.TestCase):
         self.assertEqual(good["rows"][0]["amount"], 950)
         self.assertNotEqual(bad["hash"], good["hash"])
         self.assertIsNone(self.client.get("/api/book").json["book"])
+
+    @patch("rates.urlopen")
+    def test_reference_rates_cached_and_never_sent_transaction_data(self, download):
+        rates = io.BytesIO()
+        with ZipFile(rates, "w") as archive:
+            archive.writestr("eurofxref-hist.csv", "Date,SGD,CNY,USD,\n"
+                             "2025-01-06,1.5,7.8,1.2,\n2025-01-03,1.5,7.5,1.1,\n")
+        rates.seek(0)
+        download.return_value = rates
+        row = dict(currency="SGD", kind="expense", date="2025-01-05", paidDate="2025-01-06")
+        book = dict(BOOK, transactions=[row])
+        self.save(0, book)
+        result = self.client.get("/api/rates").json
+        self.assertFalse(result["offline"])
+        self.assertEqual(result["quotes"]["2025-01-05"], {"asOf":"2025-01-03","SGD":1.5,"CNY":7.5,"EUR":1})
+        self.assertEqual(result["quotes"]["2025-01-06"]["CNY"], 7.8)
+        self.assertEqual(self.client.get("/api/rates").json, result)
+        download.assert_called_once_with(ECB_URL, timeout=12)
+        self.assertEqual(self.client.get("/api/book").json["book"], book)
+
+    @patch("rates.urlopen", side_effect=TimeoutError)
+    def test_unavailable_rates_do_not_block_access_or_invent_amounts(self, download):
+        self.save(0, dict(BOOK, transactions=[dict(currency="CNY",kind="expense",date="2025-01-01")]))
+        self.assertEqual(self.client.get("/api/rates").json["quotes"], {})
+        download.assert_not_called()
+        self.save(1, dict(BOOK, transactions=[dict(currency="SGD",kind="expense",date="2025-01-01")]))
+        self.assertEqual(self.client.get("/api/rates").json, {"quotes": {}, "offline": True})
+        self.assertEqual(self.client.get("/api/book").json["version"], 2)
 
     def test_encrypted_backup_is_preview_only(self):
         password = "only-for-this-test"

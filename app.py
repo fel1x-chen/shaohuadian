@@ -13,6 +13,7 @@ from flask import Flask, Response, abort, request, session
 from waitress import serve
 
 from parser import parse_file
+from rates import daily_rates
 
 
 BACKUP_HEADER = b"SHD1"
@@ -123,6 +124,14 @@ def create_app():
     def read_book():
         version, data = current()
         return {"version": version, "book": json.loads(data) if data else None, "authenticated": bool(password)}
+
+    @app.get("/api/rates")
+    def rates():
+        _, data = current()
+        if not data:
+            return {"quotes": {}, "offline": False}
+        book = json.loads(data)
+        return daily_rates(data_dir, book["transactions"], book["settings"]["unit"])
 
     @app.put("/api/book")
     def save_book():
